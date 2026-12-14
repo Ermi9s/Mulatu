@@ -225,6 +225,24 @@ mulatu/
 
 ---
 
+## Benchmark (`opencode/nemotron-3.5-lightning-free`)
+
+5 small, self-contained tasks across Python, Go, and Node.js graded against **held-out tests** (`./benchmark/run_benchmark.sh`), comparing bare `opencode run --auto` against Mulatu (`balanced` mode: `spec` -> `impl` -> `qa` -> `finish.sh`):
+
+| Task | Bare (Held-out) | Bare Time | Mulatu (Held-out) | Mulatu Time | Mulatu Outcome |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `01-py-paginate` | PASS | 45s | PASS | 94s | `approved` & merged |
+| `02-py-ratelimit` | PASS | 35s | PASS | 81s | `approved` & merged |
+| `03-go-envparse` | PASS | 154s | FAIL | 162s | Blocked (`failed:role-violation:spec`) |
+| `04-go-backoff` | PASS | 75s | PASS | 156s | `approved` & merged (1 impl attempt) |
+| `05-js-safepath` | FAIL | 77s | FAIL | 485s | Blocked (`failed:role-violation:impl`, 3 attempts) |
+
+**What this shows honestly:**
+- **Guardrails catch boundary violations:** On `03-go-envparse` and `05-js-safepath`, the small model crossed role boundaries (`spec` touched implementation, `impl` touched tests) and Mulatu blocked the merge rather than letting unreviewed changes land.
+- **Overhead on trivial 1-file bugs:** `balanced` mode runs 3 separate agent phases (`spec`, `impl`, `qa`), making it ~2x slower on small single-file tasks—which is why **`fast` (`quick`) mode** exists for quick bugfixes.
+
+---
+
 ## Testing Mulatu
 
 Run the built-in end-to-end test suite (uses a temporary git repository and a mock worker CLI—no API keys or tokens required):
