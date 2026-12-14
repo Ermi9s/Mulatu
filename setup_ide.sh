@@ -32,7 +32,7 @@ if [ -n "$EXCLUDE" ]; then
   done
 fi
 
-chmod +x "$DIR/task.sh" "$DIR/finish.sh" "$DIR/worktree_setup.sh" "$DIR/run_tests.sh" "$DIR/setup.sh" "$DIR/setup_ide.sh" 2>/dev/null || true
+chmod +x "$DIR/task.sh" "$DIR/finish.sh" "$DIR/status.sh" "$DIR/worktree_setup.sh" "$DIR/run_tests.sh" "$DIR/setup.sh" "$DIR/setup_ide.sh" 2>/dev/null || true
 
 # ------------------------------------------------------------------ Agent instructions pointer
 TARGET_AGENT_FILE="$ROOT/$AGENT_FILE"

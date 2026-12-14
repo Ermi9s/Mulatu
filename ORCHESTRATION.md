@@ -40,7 +40,7 @@ For each ready task (all of its dependencies merged):
   nohup ./orchestrator/task.sh <id> spec --speed <balanced|thorough> > /dev/null 2>&1 &
   ```
 
-Never wait on a worker in the foreground. Poll `cat orchestrator/plan/status/<id>` every 30 to 60 seconds.
+Never wait on a worker in the foreground. Poll `./orchestrator/status.sh` (or `cat orchestrator/plan/status/<id>`) every 30 to 60 seconds for compact one-line summaries without reading full logs.
 Statuses: `spec_running`, `spec_done`, `build_running`, `approved`, `failed:<reason>`.
 If a status has not changed for 10 minutes, tail `orchestrator/plan/logs/<id>.log`.
 

@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Usage: ./orchestrator/task.sh <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>]
+# Usage: ./orchestrator/task.sh <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>]
 # Runs one pipeline phase for one task inside its own isolated git worktree.
 # All output goes to orchestrator/plan/logs/<id>.log; progress is in orchestrator/plan/status/<id>.
 #
 # Speed presets (set via --speed or SPEED env var; default: balanced):
-#   fast     - Bugfixes & small tweaks: skips QA agent (MAX_IMPL=2, MAX_QA=0). Use with 'quick' or 'build'.
+#   fast     - Bugfixes & small tweaks: skips spec & QA (MAX_IMPL=2, MAX_QA=0). Use with 'quick' or 'build'.
 #   balanced - Standard features: 1 QA round, up to 3 impl attempts (MAX_IMPL=3, MAX_QA=1).
 #   thorough - Complex/critical work or weak models: full rigor (MAX_IMPL=5, MAX_QA=2).
 #
-# Worker CLI (set via --worker or WORKER_CLI env var; default: auto-detect):
-#   opencode | claude | codex | gemini | custom (uses WORKER_CMD)
-#
 # Env overrides:
-#   SPEED, MAX_IMPL, MAX_QA, WORKER_CLI, WORKER_BIN, WORKER_MODEL, WORKER_CMD, FEATURE_BRANCH
+#   SPEED, MAX_IMPL, MAX_QA, WORKER_CLI, WORKER_BIN, WORKER_MODEL, ESCALATE_MODEL,
+#   WORKER_CMD, WORKER_TIMEOUT (default 600s, 0=none), REQUIRE_RED_SPEC (default 1),
+#   TEST_OUTPUT_LINES (default 80), FEATURE_BRANCH
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +20,7 @@ PLAN_DIR="$DIR/plan"
 ROLES_DIR="$DIR/roles"
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>]" >&2
+  echo "Usage: $0 <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>]" >&2
   exit 1
 fi
 
@@ -32,8 +31,12 @@ shift 2
 SPEED="${SPEED:-}"
 WORKER_CLI="${WORKER_CLI:-}"
 WORKER_MODEL="${WORKER_MODEL:-}"
+ESCALATE_MODEL="${ESCALATE_MODEL:-}"
 WORKER_BIN="${WORKER_BIN:-}"
 WORKER_CMD="${WORKER_CMD:-}"
+WORKER_TIMEOUT="${WORKER_TIMEOUT:-600}"
+REQUIRE_RED_SPEC="${REQUIRE_RED_SPEC:-1}"
+TEST_OUTPUT_LINES="${TEST_OUTPUT_LINES:-80}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -55,20 +58,10 @@ fi
 
 SPEED="${SPEED:-balanced}"
 
-# Apply speed preset defaults (explicit MAX_IMPL / MAX_QA env vars take precedence)
 case "$SPEED" in
-  fast)
-    DEFAULT_IMPL=2
-    DEFAULT_QA=0
-    ;;
-  balanced)
-    DEFAULT_IMPL=3
-    DEFAULT_QA=1
-    ;;
-  thorough)
-    DEFAULT_IMPL=5
-    DEFAULT_QA=2
-    ;;
+  fast)     DEFAULT_IMPL=2; DEFAULT_QA=0 ;;
+  balanced) DEFAULT_IMPL=3; DEFAULT_QA=1 ;;
+  thorough) DEFAULT_IMPL=5; DEFAULT_QA=2 ;;
   *)
     echo "Unknown SPEED preset '$SPEED'. Expected: fast, balanced, or thorough." >&2
     exit 1
@@ -122,8 +115,28 @@ mkdir -p "$PLAN_DIR/status" "$PLAN_DIR/logs"
 LOG="$PLAN_DIR/logs/$ID.log"
 exec >>"$LOG" 2>&1
 
-status() { echo "$1" > "$PLAN_DIR/status/$ID"; echo "[$(date +%T)] [$ID] status: $1"; }
-fail()   { status "failed:$1"; exit 1; }
+START_TS="$(date +%s)"
+ATTEMPTS=0
+
+write_summary() {
+  local st="$1"
+  local dur=$(( $(date +%s) - START_TS ))
+  local files=""
+  if [ -d "$WT/.git" ] || [ -f "$WT/.git" ]; then
+    local base
+    base="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD 2>/dev/null || echo HEAD)"
+    files="$( { git -C "$WT" diff --name-only "$base" HEAD 2>/dev/null || true; git -C "$WT" diff --name-only 2>/dev/null || true; } | grep -vE '^(\.ctx/|handoff/)' | sort -u | tr '\n' ',' | sed 's/,$//' )"
+  fi
+  printf 'id=%s status=%s speed=%s phase=%s attempts=%s duration_s=%s files=%s\n' \
+    "$ID" "$st" "$SPEED" "$PHASE" "$ATTEMPTS" "$dur" "${files:-none}" > "$PLAN_DIR/status/$ID.summary"
+}
+
+status() {
+  echo "$1" > "$PLAN_DIR/status/$ID"
+  echo "[$(date +%T)] [$ID] status: $1"
+  write_summary "$1"
+}
+fail() { status "failed:$1"; exit 1; }
 
 [ -f "$PLAN_DIR/tasks/$ID.md" ] || fail "no-task-file"
 
@@ -149,32 +162,142 @@ prep() {
   fi
 }
 
+# List non-scratch files modified or untracked in the worktree since $1
+changed_since() {
+  local base="$1"
+  {
+    git -C "$WT" diff --name-only "$base" HEAD 2>/dev/null || true
+    git -C "$WT" diff --name-only 2>/dev/null || true
+    git -C "$WT" ls-files --others --exclude-standard 2>/dev/null || true
+  } | grep -vE '^(\.ctx/|handoff/)' | sort -u
+}
+
+# Snapshot checksums of test & spec files so impl cannot tamper with them
+snapshot_tests() {
+  local out="$WT/.ctx/test-checksums.sha256"
+  : > "$out"
+  (
+    cd "$WT"
+    find . -maxdepth 6 \
+      \( -path './.git' -o -path './.ctx' -o -path './handoff' -o -path './node_modules' -o -path './.venv' -o -path './orchestrator' \) -prune \
+      -o -type f \( \
+        -path './specs/*' -o -path './tests/*' -o -path './test/*' \
+        -o -name '*.test.*' -o -name '*.spec.*' -o -name 'test_*.py' -o -name '*_test.go' \
+        -o -name 'run_tests.sh' \
+      \) -print | sort | while read -r f; do
+        sha256sum "$f"
+      done
+  ) > "$out"
+}
+
+verify_test_checksums() {
+  local snap="$WT/.ctx/test-checksums.sha256"
+  [ -s "$snap" ] || return 0
+  (cd "$WT" && sha256sum -c --status "$snap")
+}
+
+check_test_gaming() {
+  local base="$1"
+  local diff_added
+  diff_added="$( { git -C "$WT" diff "$base" HEAD 2>/dev/null || true; git -C "$WT" diff 2>/dev/null || true; } | grep -E '^\+[^+]' || true )"
+  local untracked_content=""
+  local uf
+  while IFS= read -r uf; do
+    [ -f "$WT/$uf" ] || continue
+    case "$uf" in
+      .ctx/*|handoff/*) continue ;;
+    esac
+    untracked_content+="$(cat "$WT/$uf" 2>/dev/null || true)"$'\n'
+  done < <(git -C "$WT" ls-files --others --exclude-standard 2>/dev/null || true)
+
+  if printf '%s\n%s' "$diff_added" "$untracked_content" | grep -qE '\.(only|skip)\(|@pytest\.mark\.(skip|xfail)|\b(it|test|describe)\.skip\b|\bx(it|describe|test)\('; then
+    echo "[$ID] ERROR: test-gaming pattern (.only/.skip/xfail) detected in impl diff"
+    return 1
+  fi
+  return 0
+}
+
+enforce_role() {
+  local role="$1"
+  local base="$2"
+  local files
+  files="$(changed_since "$base")"
+
+  case "$role" in
+    spec)
+      if echo "$files" | grep -qE '(^|/)src/'; then
+        echo "[$ID] ROLE VIOLATION: spec touched src/:"
+        echo "$files" | grep -E '(^|/)src/'
+        return 1
+      fi
+      ;;
+    impl)
+      if [ -f "$WT/.ctx/test-checksums.sha256" ] && ! verify_test_checksums; then
+        echo "[$ID] ROLE VIOLATION: impl modified or deleted spec/test files"
+        return 1
+      fi
+      check_test_gaming "$base" || return 1
+      ;;
+    qa)
+      # QA may only create/modify handoff/ (already excluded) and tests/qa/
+      local illegal
+      illegal="$(echo "$files" | grep -vE '^(tests/qa/|$)' || true)"
+      if [ -n "$illegal" ]; then
+        echo "[$ID] ROLE VIOLATION: qa modified files outside handoff/ and tests/qa/:"
+        echo "$illegal"
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
+run_test_suite() {
+  local rc=0
+  if (cd "$WT" && "$DIR/run_tests.sh" > handoff/test-output.txt 2>&1); then
+    rc=0
+  else
+    rc=$?
+  fi
+  tail -n "$TEST_OUTPUT_LINES" "$WT/handoff/test-output.txt" > "$WT/handoff/test-summary.txt" 2>/dev/null || true
+  return "$rc"
+}
+
+run_with_timeout() {
+  if [ "$WORKER_TIMEOUT" -gt 0 ] && command -v timeout >/dev/null 2>&1; then
+    timeout "$WORKER_TIMEOUT" "$@"
+  else
+    "$@"
+  fi
+}
+
 invoke_worker() {
   local prompt="$1"
+  local model_override="${2:-$WORKER_MODEL}"
   printf '%s' "$prompt" > "$WT/.ctx/.prompt.txt"
   case "$WORKER_CLI" in
     opencode)
       local args=(run --auto)
-      [ -n "$WORKER_MODEL" ] && args+=(-m "$WORKER_MODEL")
-      (cd "$WT" && "$RESOLVED_BIN" "${args[@]}" "$prompt")
+      [ -n "$model_override" ] && args+=(-m "$model_override")
+      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}" "$prompt")
       ;;
     claude)
       local args=(-p "$prompt" --dangerously-skip-permissions)
-      [ -n "$WORKER_MODEL" ] && args+=(--model "$WORKER_MODEL")
-      (cd "$WT" && "$RESOLVED_BIN" "${args[@]}")
+      [ -n "$model_override" ] && args+=(--model "$model_override")
+      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}")
       ;;
     codex)
       local args=(exec)
-      [ -n "$WORKER_MODEL" ] && args+=(-m "$WORKER_MODEL")
-      (cd "$WT" && "$RESOLVED_BIN" "${args[@]}" "$prompt")
+      [ -n "$model_override" ] && args+=(-m "$model_override")
+      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}" "$prompt")
       ;;
     gemini)
       local args=(-p "$prompt" --yolo)
-      [ -n "$WORKER_MODEL" ] && args+=(-m "$WORKER_MODEL")
-      (cd "$WT" && "$RESOLVED_BIN" "${args[@]}")
+      [ -n "$model_override" ] && args+=(-m "$model_override")
+      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}")
       ;;
     custom)
-      (cd "$WT" && PROMPT="$prompt" PROMPT_FILE="$WT/.ctx/.prompt.txt" bash -c "$WORKER_CMD")
+      (cd "$WT" && PROMPT="$prompt" PROMPT_FILE="$WT/.ctx/.prompt.txt" MODEL_OVERRIDE="$model_override" run_with_timeout bash -c "$WORKER_CMD")
       ;;
     *)
       echo "Unsupported WORKER_CLI '$WORKER_CLI'. Use opencode|claude|codex|gemini|custom." >&2
@@ -183,9 +306,10 @@ invoke_worker() {
   esac
 }
 
-run() {  # run <role> [extra instructions]
+run() {  # run <role> [extra instructions] [model_override]
   local role="$1"
   local extra="${2:-}"
+  local model_override="${3:-$WORKER_MODEL}"
   local prompt
   prompt="$(cat "$ROLES_DIR/$role.md")
 
@@ -195,18 +319,37 @@ $(cat "$WT/.ctx/task.md")
 Context: .ctx/PLAN.md is the overall feature plan and .ctx/log/ holds notes from completed tasks. Read them first so your work fits what exists. The task may list reference assets (images, diagrams, PDFs) under References: open them with your file reading tool when the text leaves any doubt, and always for UI, layout, or architecture details.
 Run the test suite with: $DIR/run_tests.sh (from your current directory).
 $extra
-Read handoff/ for notes from other roles, and handoff/test-output.txt if present.
+Read handoff/ for notes from other roles, and handoff/test-summary.txt (tail of test output; full log in handoff/test-output.txt) if present.
 When finished, write your notes to handoff/$role.md and exit."
-  invoke_worker "$prompt"
+  invoke_worker "$prompt" "$model_override"
 }
 
-echo "[$(date +%T)] [$ID] phase=$PHASE speed=$SPEED worker=$WORKER_CLI max_impl=$MAX_IMPL max_qa=$MAX_QA"
+run_impl_attempt() {
+  local base="$1"
+  local extra="$2"
+  local model_override="${3:-$WORKER_MODEL}"
+  ATTEMPTS=$((ATTEMPTS + 1))
+  run impl "$extra" "$model_override" || fail impl-agent
+  enforce_role impl "$base" || fail "role-violation:impl"
+  run_test_suite
+}
+
+echo "[$(date +%T)] [$ID] phase=$PHASE speed=$SPEED worker=$WORKER_CLI max_impl=$MAX_IMPL max_qa=$MAX_QA timeout=${WORKER_TIMEOUT}s"
 
 case "$PHASE" in
 spec)
   status spec_running
   prep
+  BASE="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD)"
   run spec || fail spec-agent
+  enforce_role spec "$BASE" || fail "role-violation:spec"
+  snapshot_tests
+  if [ "$REQUIRE_RED_SPEC" = "1" ]; then
+    if run_test_suite; then
+      echo "[$ID] ERROR: spec tests already pass before implementation (REQUIRE_RED_SPEC=1)"
+      fail "spec-not-red"
+    fi
+  fi
   (cd "$WT" && git add -A && git commit -qm "$ID: spec + tests") || true
   status spec_done
   ;;
@@ -214,18 +357,23 @@ spec)
 build)
   status build_running
   prep
-  BASE="$(git -C "$ROOT" merge-base "$FEATURE_BRANCH" HEAD)"
+  BASE="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD)"
 
   # When MAX_QA=0 (e.g. fast mode), run impl+test loop without a QA review round
   if [ "$MAX_QA" -le 0 ]; then
     green=0
     for i in $(seq 1 "$MAX_IMPL"); do
       echo "[$ID] impl (fast/no-qa) attempt $i/$MAX_IMPL"
-      run impl "Fast mode: no separate spec or QA phase was run. Write a targeted regression test if needed, implement the fix, and ensure the test suite passes." || fail impl-agent
-      if (cd "$WT" && "$DIR/run_tests.sh" > handoff/test-output.txt 2>&1); then
+      if run_impl_attempt "$BASE" "Fast mode: no separate spec or QA phase was run. Write a targeted regression test if needed, implement the fix, and ensure the test suite passes."; then
         green=1; break
       fi
     done
+    if [ "$green" -eq 0 ] && [ -n "$ESCALATE_MODEL" ]; then
+      echo "[$ID] escalating impl to $ESCALATE_MODEL"
+      if run_impl_attempt "$BASE" "Escalation attempt after $MAX_IMPL failures. Check handoff/test-summary.txt and fix the root cause." "$ESCALATE_MODEL"; then
+        green=1
+      fi
+    fi
     [ "$green" -eq 1 ] || fail tests
     (cd "$WT" && git add -A && git commit -qm "$ID: implementation (fast)") || true
     mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"
@@ -237,16 +385,23 @@ build)
     green=0
     for i in $(seq 1 "$MAX_IMPL"); do
       echo "[$ID] impl round $round attempt $i/$MAX_IMPL"
-      run impl || fail impl-agent
-      if (cd "$WT" && "$DIR/run_tests.sh" > handoff/test-output.txt 2>&1); then
+      if run_impl_attempt "$BASE" ""; then
         green=1; break
       fi
     done
+    if [ "$green" -eq 0 ] && [ -n "$ESCALATE_MODEL" ]; then
+      echo "[$ID] escalating impl to $ESCALATE_MODEL"
+      if run_impl_attempt "$BASE" "Escalation attempt after $MAX_IMPL failures. Check handoff/test-summary.txt and fix the root cause." "$ESCALATE_MODEL"; then
+        green=1
+      fi
+    fi
     [ "$green" -eq 1 ] || fail tests
     (cd "$WT" && git add -A && git commit -qm "$ID: implementation (round $round)") || true
 
     echo "[$ID] qa round $round"
+    QA_BASE="$(git -C "$WT" rev-parse HEAD)"
     run qa "Review everything this task changed with: git diff $BASE HEAD (this replaces the diff command in your instructions). Focus on src/." || fail qa-agent
+    enforce_role qa "$QA_BASE" || fail "role-violation:qa"
     if head -1 "$WT/handoff/qa.md" 2>/dev/null | grep -qx "APPROVED"; then
       mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"
       status approved

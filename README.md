@@ -14,11 +14,11 @@ Instead of asking a small or budget model to build an entire feature in one shot
 Lower-capability models (fast/cheap API tiers, quantized local models, or smaller open-weights models) struggle with open-ended, multi-file ambiguity, **but perform remarkably well when constrained**:
 
 1. **Tiny, explicit scopes**: Each worker sees only one task file (`.ctx/task.md`), the shared plan (`.ctx/PLAN.md`), and notes from prior tasks (`.ctx/log/`).
-2. **Strict role separation**:
-   - `spec` writes acceptance criteria and failing tests (`specs/`, tests) — *cannot touch `src/`*.
-   - `impl` writes implementation code (`src/`) until the test suite passes — *cannot delete tests to cheat*.
-   - `qa` adversarially reviews `git diff` against the spec (`APPROVED` / `REJECTED`) — *cannot edit `src/`*.
-3. **Bounded self-healing loops**: If tests fail or QA rejects, the worker retries with `handoff/test-output.txt` and `handoff/qa.md` up to `MAX_IMPL` / `MAX_QA` times before escalating to the orchestrator.
+2. **Code-enforced role separation & anti-cheating**:
+   - `spec` writes acceptance criteria and failing tests (`specs/`, tests) — `task.sh` **fails the run** if `spec` touches `src/` or if its tests already pass before implementation (`REQUIRE_RED_SPEC=1`).
+   - `impl` writes implementation code (`src/`) until the test suite passes — `task.sh` snapshots test checksums after `spec` and **rejects** any `impl` diff that modifies tests or adds `.only`/`.skip`/`xfail`.
+   - `qa` adversarially reviews `git diff` against the spec (`APPROVED` / `REJECTED`) — `task.sh` **rejects** any `qa` diff outside `handoff/` and `tests/qa/`.
+3. **Bounded self-healing + optional escalation**: If tests fail, the worker retries with a truncated failure tail (`handoff/test-summary.txt`, keeping context small). If `MAX_IMPL` is exhausted, set `ESCALATE_MODEL` to try one final pass with a stronger model before failing.
 4. **Git worktree isolation**: Every task runs in `../.wt-<repo>/<task-id>` on its own `task/<task-id>` branch. Parallel tasks never stomp on each other, and your main/feature branch stays clean until `./orchestrator/finish.sh` merges and re-runs tests.
 
 ---
@@ -174,8 +174,12 @@ The agent will:
 | `MAX_QA` | `0` / `1` / `2` (by speed) | Max QA review rounds (`0` skips QA agent) |
 | `WORKER_CLI` / `--worker` | auto-detect | `opencode`, `claude`, `codex`, `gemini`, or `custom` |
 | `WORKER_MODEL` / `--model` | CLI default | Model identifier passed to the worker CLI |
+| `ESCALATE_MODEL` | unset | Stronger model used for 1 final `impl` attempt if `MAX_IMPL` is exhausted |
 | `WORKER_BIN` | resolved via `PATH` | Explicit path to the worker executable |
 | `WORKER_CMD` | unset | Custom shell command (sets `WORKER_CLI=custom`; receives `$PROMPT` & `$PROMPT_FILE`) |
+| `WORKER_TIMEOUT` | `600` | Per-worker timeout in seconds (`0` disables) |
+| `REQUIRE_RED_SPEC` | `1` | Require `run_tests.sh` to fail after `spec` (`0` disables) |
+| `TEST_OUTPUT_LINES` | `80` | Lines of test output written to `handoff/test-summary.txt` |
 | `TEST_CMD` | auto-detect | Custom test command if no root `./run_tests.sh` exists |
 | `FEATURE_BRANCH` | current git branch | Base branch for worktrees and `git diff` |
 
@@ -191,6 +195,7 @@ orchestrator/
 ├── setup.sh            # Verifies prerequisites and executable permissions
 ├── setup_ide.sh        # Initializes plan dirs, git excludes, and agent pointer
 ├── task.sh             # Runs spec / build / quick phases in isolated worktrees
+├── status.sh           # Prints compact one-line-per-task summaries
 ├── finish.sh           # Merges approved task branch, runs tests, cleans up
 ├── run_tests.sh        # Project-agnostic test runner
 ├── worktree_setup.sh   # Symlinks node_modules/.venv and copies .env* into worktrees
@@ -209,7 +214,11 @@ orchestrator/
 Run the built-in end-to-end test suite (uses a temporary git repository and a mock worker CLI—no API keys or tokens required):
 
 ```bash
+# From inside the orchestrator repo:
 ./tests/test_orchestrator.sh
+
+# Or from a host project where orchestrator/ is embedded:
+./orchestrator/tests/test_orchestrator.sh
 ```
 
 ## License

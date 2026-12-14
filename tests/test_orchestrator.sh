@@ -178,4 +178,99 @@ fi
 (cd "$REPO3" && ./orchestrator/finish.sh 03-thorough >/dev/null)
 pass "thorough mode (impl retry + QA rejection recovery + finish)"
 
+# 6. Test status.sh summary output
+STATUS_OUT="$(cd "$REPO3" && ./orchestrator/status.sh 03-thorough)"
+echo "$STATUS_OUT" | grep -q "id=03-thorough status=approved" || fail "status.sh missing expected summary: $STATUS_OUT"
+(cd "$REPO3" && ./orchestrator/status.sh | grep -q "id=03-thorough") || fail "status.sh all-tasks output missing task"
+pass "status.sh compact summaries"
+
+# 7. Test role enforcement (spec touching src/, impl modifying tests, impl adding .skip, qa touching src/)
+REPO4="$(setup_target_repo repo4)"
+(cd "$REPO4" && ./orchestrator/setup_ide.sh >/dev/null)
+cat > "$REPO4/orchestrator/plan/tasks/04-spec-cheat.md" <<'EOF'
+# Task: Spec violation test
+EOF
+export WORKER_CMD='echo "# hacked" >> src/math.sh'
+if (cd "$REPO4" && ./orchestrator/task.sh 04-spec-cheat spec >/dev/null 2>&1); then
+  fail "spec touching src/ should fail"
+fi
+[ "$(cat "$REPO4/orchestrator/plan/status/04-spec-cheat")" = "failed:role-violation:spec" ] || fail "expected failed:role-violation:spec"
+
+# Valid spec -> impl tries to modify run_tests.sh (checksum violation)
+cat > "$REPO4/orchestrator/plan/tasks/05-impl-cheat.md" <<'EOF'
+# Task: Impl tampering test
+EOF
+export WORKER_CMD='
+if grep -q "Role: Specification" "$PROMPT_FILE"; then
+  echo "spec ok" > handoff/spec.md
+elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
+  echo "exit 0" > run_tests.sh
+fi
+'
+(cd "$REPO4" && ./orchestrator/task.sh 05-impl-cheat spec --speed balanced)
+if (cd "$REPO4" && ./orchestrator/task.sh 05-impl-cheat build --speed balanced >/dev/null 2>&1); then
+  fail "impl tampering with run_tests.sh should fail"
+fi
+[ "$(cat "$REPO4/orchestrator/plan/status/05-impl-cheat")" = "failed:role-violation:impl" ] || fail "expected failed:role-violation:impl"
+
+# Impl adding .skip() in fast mode (test gaming)
+cat > "$REPO4/orchestrator/plan/tasks/06-gaming.md" <<'EOF'
+# Task: Test gaming guard
+EOF
+export WORKER_CMD='
+mkdir -p tests
+echo "it.skip(\"broken\", () => {})" > tests/fake.test.js
+'
+if (cd "$REPO4" && ./orchestrator/task.sh 06-gaming quick >/dev/null 2>&1); then
+  fail "impl adding it.skip() should fail"
+fi
+[ "$(cat "$REPO4/orchestrator/plan/status/06-gaming")" = "failed:role-violation:impl" ] || fail "expected failed:role-violation:impl for .skip"
+
+# QA touching src/ should fail
+cat > "$REPO4/orchestrator/plan/tasks/07-qa-cheat.md" <<'EOF'
+# Task: QA violation test
+EOF
+export WORKER_CMD='
+if grep -q "Role: Specification" "$PROMPT_FILE"; then
+  echo "spec ok" > handoff/spec.md
+elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
+  cat > src/math.sh <<EOS
+#!/usr/bin/env bash
+add() { echo \$(( \$1 + \$2 )); }
+EOS
+  chmod +x src/math.sh
+elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
+  echo "# qa touched src" >> src/math.sh
+  echo "APPROVED" > handoff/qa.md
+fi
+'
+(cd "$REPO4" && ./orchestrator/task.sh 07-qa-cheat spec --speed balanced)
+if (cd "$REPO4" && ./orchestrator/task.sh 07-qa-cheat build --speed balanced >/dev/null 2>&1); then
+  fail "qa touching src/ should fail"
+fi
+[ "$(cat "$REPO4/orchestrator/plan/status/07-qa-cheat")" = "failed:role-violation:qa" ] || fail "expected failed:role-violation:qa"
+pass "role enforcement and anti-cheating guards"
+
+# 8. Test ESCALATE_MODEL recovery
+REPO5="$(setup_target_repo repo5)"
+(cd "$REPO5" && ./orchestrator/setup_ide.sh >/dev/null)
+cat > "$REPO5/orchestrator/plan/tasks/08-escalate.md" <<'EOF'
+# Task: Escalation test
+EOF
+export WORKER_CMD='
+if [ "${MODEL_OVERRIDE:-}" = "strong-model" ]; then
+  cat > src/math.sh <<EOS
+#!/usr/bin/env bash
+add() { echo \$(( \$1 + \$2 )); }
+EOS
+  chmod +x src/math.sh
+  echo "fixed by strong model" > handoff/impl.md
+else
+  echo "weak model failed" > handoff/impl.md
+fi
+'
+(cd "$REPO5" && MAX_IMPL=1 ESCALATE_MODEL=strong-model ./orchestrator/task.sh 08-escalate quick)
+[ "$(cat "$REPO5/orchestrator/plan/status/08-escalate")" = "approved" ] || fail "ESCALATE_MODEL did not recover task"
+pass "ESCALATE_MODEL recovery"
+
 echo "All orchestrator tests passed!"
