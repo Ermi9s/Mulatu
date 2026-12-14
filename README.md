@@ -1,11 +1,21 @@
-# Agent Orchestrator
+# Mulatu
 
-**A lightweight, tool-agnostic git-worktree orchestrator built to make lower-capability, smaller, and local coding models reliable on real codebases.**
+**Many agents. One composition.**
+
+Mulatu is a lightweight, tool-agnostic git-worktree orchestrator built to make lower-capability, smaller, and local coding models reliable on real codebases.
 
 Instead of asking a small or budget model to build an entire feature in one shot—where it is likely to lose context, hallucinate architecture, or break unrelated files—this orchestrator separates **planning & review** from **execution**:
 
 - **The Orchestrator** (any capable IDE agent, chat agent, or human) scans the codebase, breaks work into small vertical slices, runs checkpoints, and merges approved branches.
 - **The Workers** (any coding CLI—OpenCode, Claude Code, Codex, Gemini CLI, or a custom local/Ollama wrapper) execute one scoped task at a time inside an isolated git worktree, bounded by strict role ownership, TDD guardrails, and automated test loops.
+
+---
+
+## Why Mulatu?
+
+Mulatu is named in homage to **Mulatu Astatke**, the Ethiopian musician widely recognized as the pioneer of Ethio-jazz. Just as Ethio-jazz weaves distinct instruments and soloists into a single coherent composition, Mulatu coordinates specialized coding agents—each playing a bounded role (`spec`, `impl`, `qa`) in its own isolated worktree—into one reliable merge.
+
+> *Note: Mulatu is an independent open-source software project inspired by Mulatu Astatke's creative legacy. It is not affiliated with, endorsed by, or sponsored by the artist.*
 
 ---
 

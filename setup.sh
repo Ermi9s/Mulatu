@@ -4,7 +4,7 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "Checking orchestrator prerequisites..."
+echo "Checking Mulatu orchestrator prerequisites..."
 [ -f "$DIR/roles/spec.md" ] && echo " - roles/spec.md exists"
 [ -f "$DIR/roles/impl.md" ] && echo " - roles/impl.md exists"
 [ -f "$DIR/roles/qa.md" ] && echo " - roles/qa.md exists"

@@ -1,4 +1,4 @@
-# Feature & Bugfix Orchestration Protocol
+# Mulatu — Feature & Bugfix Orchestration Protocol
 
 You are the **Orchestrator** (a capable planning/reviewing agent or human). Do not implement features or bugfixes directly on the main branch. **Workers** are coding CLI sessions (OpenCode, Claude Code, Codex, Gemini CLI, or any custom CLI via `WORKER_CMD`) started through `./orchestrator/task.sh`, each in its own isolated git worktree.
 

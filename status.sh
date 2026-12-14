@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# status.sh: Compact one-line-per-task status overview (saves orchestrator tokens).
+# status.sh: Compact one-line-per-task status overview for Mulatu (saves orchestrator tokens).
 # Usage: ./orchestrator/status.sh [task-id]
 set -euo pipefail
 

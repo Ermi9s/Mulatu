@@ -48,5 +48,5 @@ workers through `./orchestrator/task.sh`, and merge approved work via `./orchest
 AG_EOF
 fi
 
-echo "Initialized orchestrator in $ROOT (instructions added to $AGENT_FILE)."
+echo "Initialized Mulatu in $ROOT (instructions added to $AGENT_FILE)."
 echo "Next: ask your IDE/chat agent to build a feature or fix a bug using orchestrator/ORCHESTRATION.md."
