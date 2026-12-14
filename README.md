@@ -30,7 +30,7 @@ Mulatu is a lightweight, tool-agnostic **reliability harness** for coding agents
 | Preset | Best For | Spec & QA | `MAX_IMPL` | `MAX_QA` | Command |
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | **`fast`** | Bugfixes, small edits | Skipped (tests only) | 2 | 0 | `./mulatu/task.sh <id> quick` |
-| **`balanced`** *(default)* | Standard features | `spec` -> quick check -> `qa` | 3 | 1 | `./mulatu/task.sh <id> spec` -> `build` |
+| **`balanced`** *(default)* | Standard features | `spec` -> quick check -> `qa` | 3 | 2 | `./mulatu/task.sh <id> spec` -> `build` |
 | **`thorough`** | Complex / critical work | `spec` -> manual approval -> `qa` | 5 | 2 | `./mulatu/task.sh <id> spec --speed thorough` |
 
 ---

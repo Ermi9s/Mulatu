@@ -417,7 +417,12 @@ EOF
   echo "| :--- | :---: | :---: | :---: | :---: | :---: |"
 } > "$RESULTS_FILE"
 
-TASKS=(01-py-paginate 02-py-ratelimit 03-go-envparse 04-go-backoff 05-js-safepath)
+DEFAULT_TASKS=(01-py-paginate 02-py-ratelimit 03-go-envparse 04-go-backoff 05-js-safepath)
+if [ -n "${TASKS:-}" ]; then
+  read -ra TASKS <<< "$TASKS"
+else
+  TASKS=("${DEFAULT_TASKS[@]}")
+fi
 
 for id in "${TASKS[@]}"; do
   echo "=== Benchmarking $id ==="

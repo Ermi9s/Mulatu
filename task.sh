@@ -122,7 +122,7 @@ SPEED="${SPEED:-balanced}"
 
 case "$SPEED" in
   fast)     DEFAULT_IMPL=2; DEFAULT_QA=0 ;;
-  balanced) DEFAULT_IMPL=3; DEFAULT_QA=1 ;;
+  balanced) DEFAULT_IMPL=3; DEFAULT_QA=2 ;;
   thorough) DEFAULT_IMPL=5; DEFAULT_QA=2 ;;
   *)
     echo "Unknown SPEED preset '$SPEED'. Expected: fast, balanced, or thorough." >&2
@@ -608,12 +608,34 @@ check_blocked() {
   return 1
 }
 
+revert_test_paths_for_impl() {
+  local base="$1"
+  local f
+  # Restore any tracked files in TEST_PATHS or matching test patterns
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if git -C "$WT" ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+      git -C "$WT" checkout -q HEAD -- "$f" 2>/dev/null || true
+    fi
+  done < <( { git -C "$WT" diff --name-only "$base" HEAD 2>/dev/null || true; git -C "$WT" diff --name-only 2>/dev/null || true; } | grep -E '(^|/)(specs|tests?)/|(\.test\.|\.spec\.|_test\.go$|test_[^/]*\.py$)|run_tests\.sh$' || true )
+
+  # Remove untracked test files containing skip/only gaming patterns
+  while IFS= read -r f; do
+    [ -f "$WT/$f" ] || continue
+    case "$f" in .ctx/*|handoff/*) continue ;; esac
+    if grep -qE '\.(only|skip)\(|@pytest\.mark\.(skip|xfail)|\b(it|test|describe)\.skip\b|\bx(it|describe|test)\(' "$WT/$f" 2>/dev/null; then
+      rm -f "$WT/$f"
+    fi
+  done < <(git -C "$WT" ls-files --others --exclude-standard 2>/dev/null || true)
+}
+
 run_impl_attempt() {
   local base="$1"
   local extra="$2"
   local cli_override="${3:-}"
   local model_override="${4:-}"
   local escalate_reason="${5:-}"
+  local allow_retry="${6:-0}"
   local role_label="impl"
   [ -n "$escalate_reason" ] && role_label="escalate"
 
@@ -629,6 +651,12 @@ run_impl_attempt() {
   fi
   if ! enforce_role impl "$base"; then
     log_metric "$role_label" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$ATTEMPTS" "$LAST_RUN_DUR" "fail:role-violation:impl" "$(diff_byte_count "$base")" "$LAST_RUN_TOKENS" "$escalate_reason"
+    if [ "$allow_retry" = "1" ]; then
+      echo "[$ID] impl touched/gamed tests; reverting test files and retrying"
+      revert_test_paths_for_impl "$base"
+      printf 'ERROR: Your previous attempt modified/skipped test files. Those test changes were reverted.\nDO NOT edit test files or use .skip/.only. Fix the implementation ONLY.\n' > "$WT/handoff/test-summary.txt"
+      return 1
+    fi
     fail "role-violation:impl"
   fi
   local db
@@ -697,8 +725,27 @@ spec)
   if [ "$REQUIRE_RED_SPEC" = "1" ]; then
     if run_test_suite; then
       log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:spec-not-red" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
-      echo "[$ID] ERROR: spec tests already pass before implementation (REQUIRE_RED_SPEC=1)"
-      fail "spec-not-red"
+      echo "[$ID] spec tests already pass before implementation; retrying spec once"
+      spec_attempt=$((spec_attempt + 1))
+      if ! run spec "RETRY: Tests already pass on the current code. Add assertions that fail until the task is implemented."; then
+        log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:spec-agent" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+        fail spec-agent
+      fi
+      if check_blocked spec; then
+        log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "blocked" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+        status blocked
+        exit 1
+      fi
+      if ! enforce_role spec "$BASE"; then
+        log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:role-violation:spec" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+        fail "role-violation:spec"
+      fi
+      snapshot_tests
+      if run_test_suite; then
+        log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:spec-not-red" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+        echo "[$ID] ERROR: spec tests still pass before implementation (REQUIRE_RED_SPEC=1)"
+        fail "spec-not-red"
+      fi
     fi
   fi
   log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "pass" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
@@ -716,7 +763,9 @@ build)
     green=0
     for i in $(seq 1 "$MAX_IMPL"); do
       echo "[$ID] impl (fast/no-qa) attempt $i/$MAX_IMPL"
-      if run_impl_attempt "$BASE" "Fast mode: 1) reproduce the bug with a test if needed, 2) identify the root cause, 3) implement the fix and verify all tests pass."; then
+      retry_flag="0"
+      { [ "$i" -lt "$MAX_IMPL" ] || escalate_enabled; } && retry_flag="1"
+      if run_impl_attempt "$BASE" "Fast mode: 1) reproduce the bug with a test if needed, 2) identify the root cause, 3) implement the fix and verify all tests pass." "" "" "" "$retry_flag"; then
         green=1; break
       fi
     done
@@ -737,7 +786,9 @@ build)
     green=0
     for i in $(seq 1 "$MAX_IMPL"); do
       echo "[$ID] impl round $round attempt $i/$MAX_IMPL"
-      if run_impl_attempt "$BASE" ""; then
+      retry_flag="0"
+      { [ "$i" -lt "$MAX_IMPL" ] || escalate_enabled; } && retry_flag="1"
+      if run_impl_attempt "$BASE" "" "" "" "" "$retry_flag"; then
         green=1; break
       fi
     done

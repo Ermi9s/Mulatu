@@ -461,4 +461,63 @@ STATUS_OUT="$(cd "$REPO10" && ./mulatu/status.sh 13-mixed-cli)"
 echo "$STATUS_OUT" | grep -q "models=" || fail "status.sh missing models field"
 pass "per-role CLI routing, roster.conf, metrics.jsonl, metrics.sh, and status.sh"
 
+# 15. Test spec-not-red 1-retry recovery + impl test-tampering auto-revert & retry
+REPO11="$(setup_target_repo repo11)"
+(cd "$REPO11" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+# Make initial run_tests.sh pass so spec-not-red triggers on attempt 1
+cat > "$REPO11/run_tests.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$REPO11/run_tests.sh"
+git -C "$REPO11" add run_tests.sh && git -C "$REPO11" commit -qm "initial green test"
+
+cat > "$REPO11/mulatu/plan/tasks/14-recovery.md" <<'EOF'
+# Task: Recovery for spec-not-red and impl test-tampering
+EOF
+STATE11="$TMP_BASE/state11"
+mkdir -p "$STATE11"
+export STATE11
+export WORKER_CMD='
+if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
+  sc=$(cat "$STATE11/spec_c" 2>/dev/null || echo 0)
+  sc=$((sc + 1))
+  echo "$sc" > "$STATE11/spec_c"
+  if [ "$sc" -eq 1 ]; then
+    echo "forgot failing test" > handoff/spec.md
+  else
+    cat > run_tests.sh <<EOS
+#!/usr/bin/env bash
+source "\$(dirname "\$0")/src/math.sh"
+[ "\$(add 2 3)" = "5" ]
+EOS
+    chmod +x run_tests.sh
+    echo "added failing test" > handoff/spec.md
+  fi
+elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
+  ic=$(cat "$STATE11/impl_c" 2>/dev/null || echo 0)
+  ic=$((ic + 1))
+  echo "$ic" > "$STATE11/impl_c"
+  if [ "$ic" -eq 1 ]; then
+    # Tamper with run_tests.sh on attempt 1
+    echo "exit 0" > run_tests.sh
+  else
+    cat > src/math.sh <<EOS
+#!/usr/bin/env bash
+add() { echo \$(( \$1 + \$2 )); }
+EOS
+    chmod +x src/math.sh
+    echo "fixed properly" > handoff/impl.md
+  fi
+elif grep -q "Role: QA Reviewer" "$PROMPT_FILE"; then
+  echo "APPROVED" > handoff/qa.md
+fi
+'
+(cd "$REPO11" && ./mulatu/task.sh 14-recovery spec --speed balanced)
+[ "$(cat "$REPO11/mulatu/plan/status/14-recovery")" = "spec_done" ] || fail "spec-not-red 1-retry recovery failed"
+(cd "$REPO11" && ./mulatu/task.sh 14-recovery build --speed balanced)
+[ "$(cat "$REPO11/mulatu/plan/status/14-recovery")" = "approved" ] || fail "impl test-tampering auto-revert recovery failed"
+[ "$(cat "$STATE11/impl_c")" -eq 2 ] || fail "expected 2 impl attempts after revert, got $(cat "$STATE11/impl_c")"
+pass "spec-not-red 1-retry and impl test-tampering auto-revert recovery"
+
 echo "All orchestrator tests passed!"
