@@ -375,4 +375,90 @@ fi
 [ "$(cat "$STATE9/c")" -eq 1 ] || fail "BLOCKED should stop after 1 attempt, got $(cat "$STATE9/c")"
 pass "BLOCKED early-exit"
 
+# 13. Test per-role CLI routing, roster.conf, task-file *-Tier, discover.sh, and metrics.sh
+REPO10="$(setup_target_repo repo10)"
+(cd "$REPO10" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+
+MOCK_BIN="$TMP_BASE/mock_bin"
+mkdir -p "$MOCK_BIN"
+ROLE_TRACE="$TMP_BASE/role_trace.log"
+export ROLE_TRACE
+
+for cli_name in gemini opencode claude; do
+  cat > "$MOCK_BIN/$cli_name" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$cli_name:\$(printf '%s' "\$*" | tr '\n' ' ')" >> "\$ROLE_TRACE"
+if printf '%s' "\$*" | grep -q "Role: Spec & Test Author"; then
+  echo "spec" > handoff/spec.md
+elif printf '%s' "\$*" | grep -q "Role: Implementer"; then
+  if [ "$cli_name" = "opencode" ]; then
+    # cheap impl fails once to trigger escalate to claude
+    echo "still broken" > handoff/impl.md
+  else
+    cat > src/math.sh <<'EOS'
+#!/usr/bin/env bash
+add() { echo \$(( \$1 + \$2 )); }
+EOS
+    chmod +x src/math.sh
+    echo "fixed by escalate" > handoff/impl.md
+    echo '{"total_tokens": 321}'
+  fi
+elif printf '%s' "\$*" | grep -q "Role: QA Reviewer"; then
+  echo "APPROVED" > handoff/qa.md
+fi
+EOF
+  chmod +x "$MOCK_BIN/$cli_name"
+done
+
+# Test discover.sh finds mock CLIs without auto-assigning tiers
+DISC_OUT="$(PATH="$MOCK_BIN:$PATH" "$REPO10/mulatu/discover.sh")"
+echo "$DISC_OUT" | grep -q "gemini" || fail "discover.sh missed gemini"
+echo "$DISC_OUT" | grep -q "opencode" || fail "discover.sh missed opencode"
+echo "$DISC_OUT" | grep -q "claude" || fail "discover.sh missed claude"
+pass "discover.sh detects installed CLIs"
+
+# Configure roster.conf and task-file tier headers
+cat > "$REPO10/mulatu/plan/roster.conf" <<'EOF'
+TIER_CHEAP="opencode:ollama/qwen-cheap"
+TIER_STANDARD="gemini:gemini-standard"
+TIER_STRONG="claude:claude-strong"
+EOF
+
+cat > "$REPO10/mulatu/plan/tasks/13-mixed-cli.md" <<'EOF'
+# Task: Mixed CLI routing
+Spec-Tier: standard
+Impl-Tier: cheap
+QA-Tier: strong
+Escalate-Tier: strong
+EOF
+
+unset WORKER_CMD
+(
+  cd "$REPO10"
+  PATH="$MOCK_BIN:$PATH" MAX_IMPL=1 ./mulatu/task.sh 13-mixed-cli spec --speed balanced
+  PATH="$MOCK_BIN:$PATH" MAX_IMPL=1 ./mulatu/task.sh 13-mixed-cli build --speed balanced
+)
+[ "$(cat "$REPO10/mulatu/plan/status/13-mixed-cli")" = "approved" ] || fail "mixed-CLI build did not approve"
+
+grep -q "^gemini:.*-m gemini-standard" "$ROLE_TRACE" || fail "spec did not route to gemini/gemini-standard"
+grep -q "^opencode:.*-m ollama/qwen-cheap" "$ROLE_TRACE" || fail "impl did not route to opencode/ollama/qwen-cheap"
+grep -q "^claude:.*--model claude-strong" "$ROLE_TRACE" || fail "escalate/qa did not route to claude/claude-strong"
+
+# Verify metrics.jsonl, metrics.sh, and status.sh summary
+METRICS_FILE="$REPO10/mulatu/plan/metrics.jsonl"
+[ -s "$METRICS_FILE" ] || fail "metrics.jsonl not created"
+grep -q '"role":"escalate"' "$METRICS_FILE" || fail "metrics.jsonl missing escalate record"
+grep -q '"escalate_reason":"max_impl_exhausted:1:round_1"' "$METRICS_FILE" || fail "metrics.jsonl missing escalate_reason"
+grep -q '"tokens":"321"' "$METRICS_FILE" || fail "metrics.jsonl missing extracted token count"
+grep -q '"tokens":"unknown"' "$METRICS_FILE" || fail "metrics.jsonl should mark missing tokens as unknown"
+
+METRICS_OUT="$(cd "$REPO10" && ./mulatu/metrics.sh)"
+echo "$METRICS_OUT" | grep -q "opencode" || fail "metrics.sh missing opencode"
+echo "$METRICS_OUT" | grep -q "claude" || fail "metrics.sh missing claude"
+
+STATUS_OUT="$(cd "$REPO10" && ./mulatu/status.sh 13-mixed-cli)"
+echo "$STATUS_OUT" | grep -q "models=" || fail "status.sh missing models field"
+pass "per-role CLI routing, roster.conf, metrics.jsonl, metrics.sh, and status.sh"
+
 echo "All orchestrator tests passed!"

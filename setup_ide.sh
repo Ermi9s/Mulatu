@@ -33,7 +33,7 @@ if [ -n "$EXCLUDE" ]; then
   done
 fi
 
-chmod +x "$DIR/task.sh" "$DIR/finish.sh" "$DIR/status.sh" "$DIR/worktree_setup.sh" "$DIR/run_tests.sh" "$DIR/setup.sh" "$DIR/setup_ide.sh" 2>/dev/null || true
+chmod +x "$DIR/task.sh" "$DIR/finish.sh" "$DIR/status.sh" "$DIR/metrics.sh" "$DIR/discover.sh" "$DIR/worktree_setup.sh" "$DIR/run_tests.sh" "$DIR/setup.sh" "$DIR/setup_ide.sh" 2>/dev/null || true
 
 # ------------------------------------------------------------------ Agent instructions pointer
 TARGET_AGENT_FILE="$ROOT/$AGENT_FILE"
@@ -43,8 +43,9 @@ cat >> "$TARGET_AGENT_FILE" <<AG_EOF
 
 ## Feature & Bugfix Orchestration (Mulatu)
 When asked to build a feature or fix a bug using Mulatu, do not implement it
-directly in the main branch. Read \`$DIR_REL/ORCHESTRATION.md\` and follow it: you plan,
-let the user choose a speed preset (\`fast\`, \`balanced\`, or \`thorough\`), dispatch isolated
+directly in the main branch. Read \`$DIR_REL/ORCHESTRATION.md\` and follow it:
+if \`$DIR_REL/plan/roster.conf\` does not exist yet, run \`./$DIR_REL/discover.sh\` and
+ask the user once to assign their worker tiers; then plan, dispatch isolated
 workers through \`./$DIR_REL/task.sh\`, and merge approved work via \`./$DIR_REL/finish.sh\`.
 AG_EOF
 fi

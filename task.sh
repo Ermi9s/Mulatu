@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Usage: ./mulatu/task.sh <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>]
+# Usage: ./mulatu/task.sh <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>] [--tier <cheap|standard|strong|local>]
 # Runs one pipeline phase for one task inside its own isolated git worktree.
-# All output goes to mulatu/plan/logs/<id>.log; progress is in mulatu/plan/status/<id>.
+# All output goes to mulatu/plan/logs/<id>.log; progress is in mulatu/plan/status/<id>;
+# per-attempt telemetry is appended to mulatu/plan/metrics.jsonl.
 #
 # Speed presets (set via --speed or SPEED env var; default: balanced):
 #   fast     - Bugfixes & small tweaks: skips spec & QA (MAX_IMPL=2, MAX_QA=0). Use with 'quick' or 'build'.
 #   balanced - Standard features: 1 QA round, up to 3 impl attempts (MAX_IMPL=3, MAX_QA=1).
 #   thorough - Complex/critical work or weak models: full rigor (MAX_IMPL=5, MAX_QA=2).
 #
+# Precedence (highest to lowest):
+#   CLI flags (--speed/--worker/--model/--tier) > Env vars > Task-file headers > plan/roster.conf > auto-detect
+#
 # Env overrides:
-#   SPEED, MAX_IMPL, MAX_QA, IMPL_PATHS (default "src/"), TEST_PATHS (default "tests/ specs/"),
-#   WORKER_CLI, WORKER_BIN, WORKER_MODEL, SPEC_MODEL, QA_MODEL, ESCALATE_MODEL, WORKER_CMD,
+#   SPEED, TIER, MAX_IMPL, MAX_QA, IMPL_PATHS (default "src/"), TEST_PATHS (default "tests/ specs/"),
+#   WORKER_CLI, WORKER_BIN, WORKER_MODEL, WORKER_CMD,
+#   SPEC_CLI, SPEC_MODEL, IMPL_CLI, IMPL_MODEL, QA_CLI, QA_MODEL, ESCALATE_CLI, ESCALATE_MODEL,
 #   WORKER_TIMEOUT (default 600s, 0=none), REQUIRE_RED_SPEC (default 1),
 #   TEST_OUTPUT_LINES (default 80), FEATURE_BRANCH
 set -uo pipefail
@@ -19,9 +24,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || dirname "$DIR")"
 PLAN_DIR="$DIR/plan"
 ROLES_DIR="$DIR/roles"
+ROSTER_FILE="${ROSTER_FILE:-$PLAN_DIR/roster.conf}"
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>]" >&2
+  echo "Usage: $0 <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>] [--tier <cheap|standard|strong|local>]" >&2
   exit 1
 fi
 
@@ -30,10 +36,16 @@ PHASE="$2"
 shift 2
 
 SPEED="${SPEED:-}"
+TIER="${TIER:-}"
 WORKER_CLI="${WORKER_CLI:-}"
 WORKER_MODEL="${WORKER_MODEL:-}"
+SPEC_CLI="${SPEC_CLI:-}"
 SPEC_MODEL="${SPEC_MODEL:-}"
+IMPL_CLI="${IMPL_CLI:-}"
+IMPL_MODEL="${IMPL_MODEL:-}"
+QA_CLI="${QA_CLI:-}"
 QA_MODEL="${QA_MODEL:-}"
+ESCALATE_CLI="${ESCALATE_CLI:-}"
 ESCALATE_MODEL="${ESCALATE_MODEL:-}"
 WORKER_BIN="${WORKER_BIN:-}"
 WORKER_CMD="${WORKER_CMD:-}"
@@ -43,17 +55,62 @@ TEST_OUTPUT_LINES="${TEST_OUTPUT_LINES:-80}"
 IMPL_PATHS="${IMPL_PATHS:-src/}"
 TEST_PATHS="${TEST_PATHS:-tests/ specs/}"
 
+CLI_WORKER=""
+CLI_MODEL=""
+CLI_TIER=""
+CLI_SPEED=""
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --speed)   SPEED="${2:?--speed requires a value (fast|balanced|thorough)}"; shift 2 ;;
-    --speed=*) SPEED="${1#--speed=}"; shift ;;
-    --worker)  WORKER_CLI="${2:?--worker requires a value}"; shift 2 ;;
-    --worker=*) WORKER_CLI="${1#--worker=}"; shift ;;
-    --model)   WORKER_MODEL="${2:?--model requires a value}"; shift 2 ;;
-    --model=*) WORKER_MODEL="${1#--model=}"; shift ;;
+    --speed)    CLI_SPEED="${2:?--speed requires a value (fast|balanced|thorough)}"; shift 2 ;;
+    --speed=*)  CLI_SPEED="${1#--speed=}"; shift ;;
+    --worker)   CLI_WORKER="${2:?--worker requires a value}"; shift 2 ;;
+    --worker=*) CLI_WORKER="${1#--worker=}"; shift ;;
+    --model)    CLI_MODEL="${2:?--model requires a value}"; shift 2 ;;
+    --model=*)  CLI_MODEL="${1#--model=}"; shift ;;
+    --tier)     CLI_TIER="${2:?--tier requires a value}"; shift 2 ;;
+    --tier=*)   CLI_TIER="${1#--tier=}"; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
+
+[ -n "$CLI_SPEED" ]  && SPEED="$CLI_SPEED"
+[ -n "$CLI_WORKER" ] && WORKER_CLI="$CLI_WORKER"
+[ -n "$CLI_MODEL" ]  && WORKER_MODEL="$CLI_MODEL"
+[ -n "$CLI_TIER" ]   && TIER="$CLI_TIER"
+
+# Load machine-local roster.conf if present (without clobbering env/CLI vars)
+TIER_CHEAP=""
+TIER_STANDARD=""
+TIER_STRONG=""
+TIER_LOCAL=""
+if [ -f "$ROSTER_FILE" ]; then
+  # shellcheck source=/dev/null
+  . "$ROSTER_FILE"
+fi
+
+# Parse optional task-file headers (lowest priority before roster/auto-detect)
+TASK_FILE="$PLAN_DIR/tasks/$ID.md"
+TASK_SPEED=""
+TASK_TIER=""
+TASK_SPEC_TIER=""
+TASK_IMPL_TIER=""
+TASK_QA_TIER=""
+TASK_ESCALATE_TIER=""
+if [ -f "$TASK_FILE" ]; then
+  read_task_header() {
+    grep -im1 "^$1:[[:space:]]*" "$TASK_FILE" 2>/dev/null | sed -E "s/^$1:[[:space:]]*//I; s/[[:space:]]+$//" || true
+  }
+  TASK_SPEED="$(read_task_header "Speed")"
+  TASK_TIER="$(read_task_header "Tier")"
+  TASK_SPEC_TIER="$(read_task_header "Spec-Tier")"
+  TASK_IMPL_TIER="$(read_task_header "Impl-Tier")"
+  TASK_QA_TIER="$(read_task_header "QA-Tier")"
+  TASK_ESCALATE_TIER="$(read_task_header "Escalate-Tier")"
+fi
+
+SPEED="${SPEED:-$TASK_SPEED}"
+TIER="${TIER:-$TASK_TIER}"
 
 # 'quick' is a shorthand for fast-mode build (no separate spec phase required)
 if [ "$PHASE" = "quick" ]; then
@@ -78,20 +135,46 @@ MAX_QA="${MAX_QA:-$DEFAULT_QA}"
 FEATURE_BRANCH="${FEATURE_BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)}"
 WT="$(dirname "$ROOT")/.wt-$(basename "$ROOT")/$ID"
 
-# Resolve worker CLI if not using a custom WORKER_CMD
+# Resolve a tier name (cheap|standard|strong|local) to "cli:model" via roster.conf
+lookup_tier() {
+  local t
+  t="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$t" in
+    cheap)    echo "${TIER_CHEAP:-}" ;;
+    standard) echo "${TIER_STANDARD:-}" ;;
+    strong)   echo "${TIER_STRONG:-}" ;;
+    local)    echo "${TIER_LOCAL:-}" ;;
+    *)        echo "" ;;
+  esac
+}
+
+# Resolve default WORKER_CLI if not using a custom WORKER_CMD
+auto_detect_cli() {
+  local candidate
+  for candidate in opencode claude codex gemini; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      echo "$candidate"
+      return
+    fi
+  done
+  if [ -x "$HOME/.opencode/bin/opencode" ]; then
+    echo "opencode"
+    return
+  fi
+  echo "opencode"
+}
+
 if [ -n "$WORKER_CMD" ]; then
   WORKER_CLI="custom"
 elif [ -z "$WORKER_CLI" ]; then
-  for candidate in opencode claude codex gemini; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      WORKER_CLI="$candidate"
-      break
+  if [ -n "$TIER" ]; then
+    tier_spec="$(lookup_tier "$TIER")"
+    if [ -n "$tier_spec" ]; then
+      WORKER_CLI="${tier_spec%%:*}"
+      [ -z "$WORKER_MODEL" ] && [ "${tier_spec#*:}" != "$tier_spec" ] && WORKER_MODEL="${tier_spec#*:}"
     fi
-  done
-  if [ -z "$WORKER_CLI" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then
-    WORKER_CLI="opencode"
   fi
-  WORKER_CLI="${WORKER_CLI:-opencode}"
+  [ -z "$WORKER_CLI" ] && WORKER_CLI="$(auto_detect_cli)"
 fi
 
 resolve_bin() {
@@ -108,11 +191,60 @@ resolve_bin() {
   echo "$found"
 }
 
-if [ "$WORKER_CLI" != "custom" ]; then
-  RESOLVED_BIN="$(resolve_bin "$WORKER_CLI")"
-  if [ -z "$RESOLVED_BIN" ] || [ ! -x "$RESOLVED_BIN" ]; then
-    echo "Worker CLI '$WORKER_CLI' not found. Install it or set WORKER_CLI / WORKER_BIN / WORKER_CMD." >&2
-    exit 1
+# Resolve (cli, model) for a given role with explicit precedence:
+#   CLI flags (--worker/--model) > role env (SPEC_CLI/SPEC_MODEL) > task *-Tier > global WORKER_CLI/WORKER_MODEL
+resolve_role_worker() {
+  local role="$1"
+  local r_cli="" r_model="" r_tier=""
+  case "$role" in
+    spec)     r_cli="$SPEC_CLI"; r_model="$SPEC_MODEL"; r_tier="$TASK_SPEC_TIER" ;;
+    impl)     r_cli="$IMPL_CLI"; r_model="$IMPL_MODEL"; r_tier="$TASK_IMPL_TIER" ;;
+    qa)       r_cli="$QA_CLI"; r_model="$QA_MODEL"; r_tier="$TASK_QA_TIER" ;;
+    escalate) r_cli="$ESCALATE_CLI"; r_model="$ESCALATE_MODEL"; r_tier="$TASK_ESCALATE_TIER" ;;
+  esac
+
+  # Apply task-level role tier only if role env and CLI flags didn't set it
+  if [ -n "$r_tier" ]; then
+    local ts
+    ts="$(lookup_tier "$r_tier")"
+    if [ -n "$ts" ]; then
+      [ -z "$r_cli" ] && [ -z "$CLI_WORKER" ] && r_cli="${ts%%:*}"
+      [ -z "$r_model" ] && [ -z "$CLI_MODEL" ] && [ "${ts#*:}" != "$ts" ] && r_model="${ts#*:}"
+    fi
+  fi
+
+  # For escalate, fall back to impl CLI if ESCALATE_CLI is unset
+  if [ "$role" = "escalate" ] && [ -z "$r_cli" ]; then
+    r_cli="${IMPL_CLI:-$WORKER_CLI}"
+  fi
+
+  [ -z "$r_cli" ] && r_cli="$WORKER_CLI"
+  [ -z "$r_model" ] && r_model="$WORKER_MODEL"
+  echo "$r_cli|$r_model"
+}
+
+verify_role_bin() {
+  local role="$1"
+  local pair cli bin
+  pair="$(resolve_role_worker "$role")"
+  cli="${pair%%|*}"
+  if [ "$cli" != "custom" ]; then
+    bin="$(resolve_bin "$cli")"
+    if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+      echo "Worker CLI '$cli' (for role '$role') not found. Install it or set WORKER_CLI / ${role^^}_CLI / WORKER_BIN / WORKER_CMD." >&2
+      exit 1
+    fi
+  fi
+}
+
+# Verify binaries up front for roles that may run in this phase
+if [ "$PHASE" = "spec" ]; then
+  verify_role_bin spec
+else
+  verify_role_bin impl
+  [ "$MAX_QA" -gt 0 ] && verify_role_bin qa
+  if [ -n "$ESCALATE_MODEL" ] || [ -n "$TASK_ESCALATE_TIER" ] || [ -n "$ESCALATE_CLI" ]; then
+    verify_role_bin escalate
   fi
 fi
 
@@ -131,6 +263,16 @@ exec >>"$LOG" 2>&1
 
 START_TS="$(date +%s)"
 ATTEMPTS=0
+LAST_MODELS=""
+
+record_model_stat() {
+  local tag="$1"
+  if [ -z "$LAST_MODELS" ]; then
+    LAST_MODELS="$tag"
+  else
+    LAST_MODELS="$LAST_MODELS,$tag"
+  fi
+}
 
 write_summary() {
   local st="$1"
@@ -141,8 +283,8 @@ write_summary() {
     base="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD 2>/dev/null || echo HEAD)"
     files="$( { git -C "$WT" diff --name-only "$base" HEAD 2>/dev/null || true; git -C "$WT" diff --name-only 2>/dev/null || true; } | grep -vE '^(\.ctx/|handoff/)' | sort -u | tr '\n' ',' | sed 's/,$//' )"
   fi
-  printf 'id=%s status=%s speed=%s phase=%s attempts=%s duration_s=%s files=%s\n' \
-    "$ID" "$st" "$SPEED" "$PHASE" "$ATTEMPTS" "$dur" "${files:-none}" > "$PLAN_DIR/status/$ID.summary"
+  printf 'id=%s status=%s speed=%s phase=%s attempts=%s duration_s=%s models=%s files=%s\n' \
+    "$ID" "$st" "$SPEED" "$PHASE" "$ATTEMPTS" "$dur" "${LAST_MODELS:-none}" "${files:-none}" > "$PLAN_DIR/status/$ID.summary"
 }
 
 status() {
@@ -318,48 +460,94 @@ run_with_timeout() {
   fi
 }
 
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | tr -d '\n\r'
+}
+
+extract_tokens() {
+  local f="$1"
+  [ -f "$f" ] || { echo "unknown"; return; }
+  local tok
+  tok="$(grep -oiE '"?(total_tokens|tokens_used|totalTokens)"?[[:space:]]*:[[:space:]]*[0-9]+' "$f" 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"
+  if [ -n "$tok" ]; then
+    echo "$tok"
+  else
+    echo "unknown"
+  fi
+}
+
+diff_byte_count() {
+  local base="$1"
+  { git -C "$WT" diff "$base" 2>/dev/null || true; } | wc -c | tr -d ' '
+}
+
+log_metric() {
+  local role="$1" cli="$2" model="$3" attempt="$4" dur="$5" outcome="$6" diff_bytes="$7" tokens="$8" escalate_reason="${9:-}"
+  local ts
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"ts":"%s","id":"%s","role":"%s","cli":"%s","model":"%s","attempt":%s,"duration_s":%s,"outcome":"%s","diff_bytes":%s,"tokens":"%s","escalate_reason":"%s"}\n' \
+    "$ts" "$(json_escape "$ID")" "$(json_escape "$role")" "$(json_escape "$cli")" "$(json_escape "${model:-default}")" \
+    "$attempt" "$dur" "$(json_escape "$outcome")" "${diff_bytes:-0}" "$(json_escape "$tokens")" "$(json_escape "$escalate_reason")" \
+    >> "$PLAN_DIR/metrics.jsonl"
+}
+
 invoke_worker() {
-  local prompt="$1"
-  local model_override="${2:-$WORKER_MODEL}"
+  local cli="$1"
+  local model_override="$2"
+  local prompt="$3"
   printf '%s' "$prompt" > "$WT/.ctx/.prompt.txt"
-  case "$WORKER_CLI" in
+  local out_file="$WT/.ctx/.worker.out"
+  : > "$out_file"
+  local rc=0
+  case "$cli" in
     opencode)
+      local bin; bin="$(resolve_bin opencode)"
       local args=(run --auto)
       [ -n "$model_override" ] && args+=(-m "$model_override")
-      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}" "$prompt")
+      (cd "$WT" && run_with_timeout "$bin" "${args[@]}" "$prompt") 2>&1 | tee "$out_file"; rc=${PIPESTATUS[0]}
       ;;
     claude)
+      local bin; bin="$(resolve_bin claude)"
       local args=(-p "$prompt" --dangerously-skip-permissions)
       [ -n "$model_override" ] && args+=(--model "$model_override")
-      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}")
+      (cd "$WT" && run_with_timeout "$bin" "${args[@]}") 2>&1 | tee "$out_file"; rc=${PIPESTATUS[0]}
       ;;
     codex)
+      local bin; bin="$(resolve_bin codex)"
       local args=(exec)
       [ -n "$model_override" ] && args+=(-m "$model_override")
-      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}" "$prompt")
+      (cd "$WT" && run_with_timeout "$bin" "${args[@]}" "$prompt") 2>&1 | tee "$out_file"; rc=${PIPESTATUS[0]}
       ;;
     gemini)
+      local bin; bin="$(resolve_bin gemini)"
       local args=(-p "$prompt" --yolo)
       [ -n "$model_override" ] && args+=(-m "$model_override")
-      (cd "$WT" && run_with_timeout "$RESOLVED_BIN" "${args[@]}")
+      (cd "$WT" && run_with_timeout "$bin" "${args[@]}") 2>&1 | tee "$out_file"; rc=${PIPESTATUS[0]}
       ;;
     custom)
-      (cd "$WT" && PROMPT="$prompt" PROMPT_FILE="$WT/.ctx/.prompt.txt" MODEL_OVERRIDE="$model_override" run_with_timeout bash -c "$WORKER_CMD")
+      (cd "$WT" && PROMPT="$prompt" PROMPT_FILE="$WT/.ctx/.prompt.txt" MODEL_OVERRIDE="$model_override" run_with_timeout bash -c "$WORKER_CMD") 2>&1 | tee "$out_file"; rc=${PIPESTATUS[0]}
       ;;
     *)
-      echo "Unsupported WORKER_CLI '$WORKER_CLI'. Use opencode|claude|codex|gemini|custom." >&2
+      echo "Unsupported worker CLI '$cli'. Use opencode|claude|codex|gemini|custom." >&2
       return 1
       ;;
   esac
+  return "$rc"
 }
 
-run() {  # run <role> [extra instructions] [model_override]
+LAST_RUN_CLI=""
+LAST_RUN_MODEL=""
+LAST_RUN_DUR=0
+LAST_RUN_TOKENS="unknown"
+
+run() {  # run <role> [extra instructions] [cli_override] [model_override]
   local role="$1"
   local extra="${2:-}"
-  local default_model="$WORKER_MODEL"
-  [ "$role" = "spec" ] && [ -n "$SPEC_MODEL" ] && default_model="$SPEC_MODEL"
-  [ "$role" = "qa" ] && [ -n "$QA_MODEL" ] && default_model="$QA_MODEL"
-  local model_override="${3:-$default_model}"
+  local pair r_cli r_model
+  pair="$(resolve_role_worker "$role")"
+  r_cli="${3:-${pair%%|*}}"
+  r_model="${4:-${pair#*|}}"
+  [ -z "$r_cli" ] && r_cli="${pair%%|*}"
 
   local ctx_lines=""
   [ -f "$WT/.ctx/PLAN.md" ] && ctx_lines+="- Feature plan: .ctx/PLAN.md"$'\n'
@@ -379,7 +567,17 @@ ${ctx_lines:+Context:
 $ctx_lines}Test command: $DIR/run_tests.sh (run from your current directory).
 ${extra:+$extra
 }Write your output to handoff/$role.md and exit."
-  invoke_worker "$prompt" "$model_override"
+
+  echo "[$ID] invoking role=$role cli=$r_cli model=${r_model:-default}"
+  local t0 rc=0
+  t0="$(date +%s)"
+  invoke_worker "$r_cli" "$r_model" "$prompt" || rc=$?
+  LAST_RUN_CLI="$r_cli"
+  LAST_RUN_MODEL="$r_model"
+  LAST_RUN_DUR=$(( $(date +%s) - t0 ))
+  LAST_RUN_TOKENS="$(extract_tokens "$WT/.ctx/.worker.out")"
+  record_model_stat "${role}:${r_cli}/${r_model:-default}"
+  return "$rc"
 }
 
 revert_impl_paths_for_spec() {
@@ -413,46 +611,97 @@ check_blocked() {
 run_impl_attempt() {
   local base="$1"
   local extra="$2"
-  local model_override="${3:-$WORKER_MODEL}"
+  local cli_override="${3:-}"
+  local model_override="${4:-}"
+  local escalate_reason="${5:-}"
+  local role_label="impl"
+  [ -n "$escalate_reason" ] && role_label="escalate"
+
   ATTEMPTS=$((ATTEMPTS + 1))
-  run impl "$extra" "$model_override" || fail impl-agent
+  if ! run impl "$extra" "$cli_override" "$model_override"; then
+    log_metric "$role_label" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$ATTEMPTS" "$LAST_RUN_DUR" "fail:impl-agent" "$(diff_byte_count "$base")" "$LAST_RUN_TOKENS" "$escalate_reason"
+    fail impl-agent
+  fi
   if check_blocked impl; then
+    log_metric "$role_label" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$ATTEMPTS" "$LAST_RUN_DUR" "blocked" "$(diff_byte_count "$base")" "$LAST_RUN_TOKENS" "$escalate_reason"
     status blocked
     exit 1
   fi
-  enforce_role impl "$base" || fail "role-violation:impl"
-  run_test_suite
+  if ! enforce_role impl "$base"; then
+    log_metric "$role_label" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$ATTEMPTS" "$LAST_RUN_DUR" "fail:role-violation:impl" "$(diff_byte_count "$base")" "$LAST_RUN_TOKENS" "$escalate_reason"
+    fail "role-violation:impl"
+  fi
+  local db
+  db="$(diff_byte_count "$base")"
+  if run_test_suite; then
+    log_metric "$role_label" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$ATTEMPTS" "$LAST_RUN_DUR" "pass" "$db" "$LAST_RUN_TOKENS" "$escalate_reason"
+    return 0
+  else
+    log_metric "$role_label" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$ATTEMPTS" "$LAST_RUN_DUR" "fail:tests" "$db" "$LAST_RUN_TOKENS" "$escalate_reason"
+    return 1
+  fi
 }
 
-echo "[$(date +%T)] [$ID] phase=$PHASE speed=$SPEED worker=$WORKER_CLI max_impl=$MAX_IMPL max_qa=$MAX_QA timeout=${WORKER_TIMEOUT}s"
+escalate_enabled() {
+  [ -n "$ESCALATE_MODEL" ] || [ -n "$ESCALATE_CLI" ] || [ -n "$TASK_ESCALATE_TIER" ]
+}
+
+run_escalate_attempt() {
+  local base="$1"
+  local reason="$2"
+  local pair e_cli e_model
+  pair="$(resolve_role_worker escalate)"
+  e_cli="${pair%%|*}"
+  e_model="${pair#*|}"
+  echo "[$ID] escalating impl to cli=$e_cli model=${e_model:-default} reason=$reason"
+  run_impl_attempt "$base" "Escalation attempt after $MAX_IMPL failures. Check handoff/test-summary.txt and fix the root cause." "$e_cli" "$e_model" "$reason"
+}
+
+echo "[$(date +%T)] [$ID] phase=$PHASE speed=$SPEED max_impl=$MAX_IMPL max_qa=$MAX_QA timeout=${WORKER_TIMEOUT}s spec=$(resolve_role_worker spec) impl=$(resolve_role_worker impl) qa=$(resolve_role_worker qa)"
 
 case "$PHASE" in
 spec)
   status spec_running
   prep
   BASE="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD)"
-  run spec || fail spec-agent
+  spec_attempt=1
+  if ! run spec; then
+    log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:spec-agent" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+    fail spec-agent
+  fi
   if check_blocked spec; then
+    log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "blocked" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
     status blocked
     exit 1
   fi
   if ! enforce_role spec "$BASE"; then
+    log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:role-violation:spec" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
     echo "[$ID] spec touched implementation files; reverting IMPL_PATHS and retrying once"
     revert_impl_paths_for_spec "$BASE"
-    run spec "RETRY: Your previous attempt modified implementation files. ONLY edit test/spec files." || fail spec-agent
+    spec_attempt=2
+    if ! run spec "RETRY: Your previous attempt modified implementation files. ONLY edit test/spec files."; then
+      log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:spec-agent" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+      fail spec-agent
+    fi
     if check_blocked spec; then
+      log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "blocked" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
       status blocked
       exit 1
     fi
-    enforce_role spec "$BASE" || fail "role-violation:spec"
+    if ! enforce_role spec "$BASE"; then
+      log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:role-violation:spec" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
+      fail "role-violation:spec"
+    fi
   fi
   snapshot_tests
   if [ "$REQUIRE_RED_SPEC" = "1" ]; then
     if run_test_suite; then
+      log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "fail:spec-not-red" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
       echo "[$ID] ERROR: spec tests already pass before implementation (REQUIRE_RED_SPEC=1)"
       fail "spec-not-red"
     fi
   fi
+  log_metric "spec" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$spec_attempt" "$LAST_RUN_DUR" "pass" "$(diff_byte_count "$BASE")" "$LAST_RUN_TOKENS"
   safe_commit "$ID: spec + tests" || fail env-staged
   status spec_done
   ;;
@@ -471,9 +720,8 @@ build)
         green=1; break
       fi
     done
-    if [ "$green" -eq 0 ] && [ -n "$ESCALATE_MODEL" ]; then
-      echo "[$ID] escalating impl to $ESCALATE_MODEL"
-      if run_impl_attempt "$BASE" "Escalation attempt after $MAX_IMPL failures. Check handoff/test-summary.txt and fix the root cause." "$ESCALATE_MODEL"; then
+    if [ "$green" -eq 0 ] && escalate_enabled; then
+      if run_escalate_attempt "$BASE" "max_impl_exhausted:${MAX_IMPL}"; then
         green=1
       fi
     fi
@@ -493,9 +741,8 @@ build)
         green=1; break
       fi
     done
-    if [ "$green" -eq 0 ] && [ -n "$ESCALATE_MODEL" ]; then
-      echo "[$ID] escalating impl to $ESCALATE_MODEL"
-      if run_impl_attempt "$BASE" "Escalation attempt after $MAX_IMPL failures. Check handoff/test-summary.txt and fix the root cause." "$ESCALATE_MODEL"; then
+    if [ "$green" -eq 0 ] && escalate_enabled; then
+      if run_escalate_attempt "$BASE" "max_impl_exhausted:${MAX_IMPL}:round_${round}"; then
         green=1
       fi
     fi
@@ -506,16 +753,27 @@ build)
     QA_BASE="$(git -C "$WT" rev-parse HEAD)"
     git -C "$WT" diff "$QA_DIFF_BASE" HEAD > "$WT/handoff/diff.patch" 2>/dev/null || true
     if [ "$round" -eq 1 ]; then
-      run qa "Review handoff/diff.patch against .ctx/task.md." || fail qa-agent
+      if ! run qa "Review handoff/diff.patch against .ctx/task.md."; then
+        log_metric "qa" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$round" "$LAST_RUN_DUR" "fail:qa-agent" "$(diff_byte_count "$QA_BASE")" "$LAST_RUN_TOKENS"
+        fail qa-agent
+      fi
     else
-      run qa "Scoped re-review (round $round): handoff/diff.patch contains ONLY the fixes since round $((round - 1)). Verify each finding in handoff/qa.md is addressed without new regressions." || fail qa-agent
+      if ! run qa "Scoped re-review (round $round): handoff/diff.patch contains ONLY the fixes since round $((round - 1)). Verify each finding in handoff/qa.md is addressed without new regressions."; then
+        log_metric "qa" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$round" "$LAST_RUN_DUR" "fail:qa-agent" "$(diff_byte_count "$QA_BASE")" "$LAST_RUN_TOKENS"
+        fail qa-agent
+      fi
     fi
-    enforce_role qa "$QA_BASE" || fail "role-violation:qa"
+    if ! enforce_role qa "$QA_BASE"; then
+      log_metric "qa" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$round" "$LAST_RUN_DUR" "fail:role-violation:qa" "$(diff_byte_count "$QA_BASE")" "$LAST_RUN_TOKENS"
+      fail "role-violation:qa"
+    fi
     if head -n 3 "$WT/handoff/qa.md" 2>/dev/null | grep -qiE '^[[:space:]]*APPROVED\b'; then
+      log_metric "qa" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$round" "$LAST_RUN_DUR" "approved" "$(diff_byte_count "$QA_DIFF_BASE")" "$LAST_RUN_TOKENS"
       mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"
       status approved
       exit 0
     fi
+    log_metric "qa" "$LAST_RUN_CLI" "$LAST_RUN_MODEL" "$round" "$LAST_RUN_DUR" "rejected" "$(diff_byte_count "$QA_DIFF_BASE")" "$LAST_RUN_TOKENS"
     QA_DIFF_BASE="$QA_BASE"
   done
   fail qa
