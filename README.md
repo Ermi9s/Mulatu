@@ -4,7 +4,7 @@
 
 Mulatu is a lightweight, tool-agnostic git-worktree orchestrator built to make lower-capability, smaller, and local coding models reliable on real codebases.
 
-Instead of asking a small or budget model to build an entire feature in one shot—where it is likely to lose context, hallucinate architecture, or break unrelated files—this orchestrator separates **planning & review** from **execution**:
+Instead of asking a small or budget model to build an entire feature in one shot—where it is likely to lose context, hallucinate architecture, or break unrelated files—Mulatu separates **planning & review** from **execution**:
 
 - **The Orchestrator** (any capable IDE agent, chat agent, or human) scans the codebase, breaks work into small vertical slices, runs checkpoints, and merges approved branches.
 - **The Workers** (any coding CLI—OpenCode, Claude Code, Codex, Gemini CLI, or a custom local/Ollama wrapper) execute one scoped task at a time inside an isolated git worktree, bounded by strict role ownership, TDD guardrails, and automated test loops.
@@ -219,12 +219,12 @@ mulatu/
 
 ---
 
-## Testing the Orchestrator
+## Testing Mulatu
 
 Run the built-in end-to-end test suite (uses a temporary git repository and a mock worker CLI—no API keys or tokens required):
 
 ```bash
-# From inside the orchestrator repo:
+# From inside the mulatu repo:
 ./tests/test_orchestrator.sh
 
 # Or from a host project where mulatu/ is embedded:
