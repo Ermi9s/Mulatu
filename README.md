@@ -2,22 +2,24 @@
 
 **Many agents. One composition.**
 
-Mulatu is a lightweight, tool-agnostic **Agent Skill** for reliable multi-agent coding—designed to keep smaller, cheaper, and local models predictable on real codebases without heavy wrapper scripts or cold CLI loops.
+Mulatu is a lightweight, tool-agnostic **Agent Skill** with one small check script (`scripts/check.sh`) and no wrapper CLI. It keeps smaller, faster, or local coding models predictable on real codebases without cold CLI startup loops.
 
-- **Orchestrator** (your primary IDE or chat agent) chooses the speed mode, slices work into self-contained tasks, runs review checkpoints, and merges verified branches.
-- **Workers / Subagents** execute one bounded role at a time (`spec`, `impl`, `qa`) inside an isolated workspace or git worktree.
+- **Orchestrator** (your primary IDE or chat agent) picks the speed preset, scopes tasks, runs `scripts/check.sh` between phases, and merges verified branches.
+- **Workers / Subagents** execute one bounded role at a time (`spec`, `impl`, `qa`) on an isolated branch or git worktree.
 
-> Named in homage to **Mulatu Astatke**, pioneer of Ethio-jazz—coordinating distinct soloists into one coherent composition. *(Independent open-source project; not affiliated with or endorsed by the artist.)*
+> Named in homage to **Mulatu Astatke**, pioneer of Ethio-jazz: coordinating distinct soloists into one coherent composition. *(Independent open-source project; not affiliated with or endorsed by the artist.)*
 
 ---
 
 ## Why Mulatu?
 
-1. **Zero script overhead:** Pure `SKILL.md` + role prompts—no bash daemons, no cold CLI startup loops, works natively with any skill-aware agent (Antigravity, Claude Code, Codex, Cursor, OpenCode).
-2. **Speed presets (`fast` | `balanced` | `thorough`):** Dial rigor down to a quick reproduce-fix-verify loop for bugfixes, or up to full TDD + spec checkpoint + QA review for critical features.
-3. **Self-contained task scoping:** Inline small scoped files and exact test commands so weaker models don't waste turns rediscovering the codebase.
-4. **Role separation & anti-cheating:** `spec` writes failing tests, `impl` writes code without deleting assertions or using `.skip`/`.only`, and `qa` reviews the diff (`APPROVED` / `REJECTED`).
-5. **Worktree isolation & secret safety:** Workers run in isolated branches/worktrees, `.env*` secrets are never staged, and tests are verified before and after merging.
+1. **One small check script, no wrapper CLI:** Pure `SKILL.md` + `roles/` + `scripts/check.sh` (zero-LLM bash checks). No bash daemons or cold CLI loops.
+2. **Speed presets (`fast` | `balanced` | `thorough`):** Default to `fast` (single session + `check.sh verify`) for bugfixes and `<= 2`-file edits, or `balanced` / `thorough` for larger or higher-risk features.
+3. **Self-contained task scoping:** Inline small scoped files (`< 150` lines) and exact test commands so weaker models do not waste turns rediscovering the codebase.
+4. **Enforced guardrails via `scripts/check.sh`:**
+   - Auto-sanitizes stray non-test edits during `spec` and stray edits during `qa` (preserving `impl` work).
+   - Auto-restores deleted or weakened protected tests (`*_test.go`, `*.test.*`, `*.spec.*`, `test_*.py`, `tests/`, `specs/`) while allowing additive tests/assertions.
+   - Blocks `.skip`, `.only`, `xfail`, `t.Skip`, and staged/modified `.env*` secret files (excluding `.env.example`, `.env.sample`, `.env.template`).
 
 ---
 
@@ -32,16 +34,42 @@ git clone https://github.com/Ermi9s/Mulatu ~/.agents/skills/mulatu
 ```bash
 git clone https://github.com/Ermi9s/Mulatu .agents/skills/mulatu
 ```
-*(Or copy `SKILL.md` and `roles/` anywhere your agent discovers skills.)*
+*(Ensure `scripts/check.sh`, `scripts/dispatch.sh`, and `scripts/run_tests.sh` are executable.)*
 
 ---
 
 ## Usage
 
 Ask your coding agent:
-- **Bugfix (`fast`):** *"Use the `mulatu` skill in `fast` mode to fix the pagination off-by-one bug."*
+- **Bugfix (`fast`):** *"Use the `mulatu` skill to fix the pagination off-by-one bug."*
 - **Feature (`balanced`):** *"Use `mulatu` to implement user API keys."*
 - **High-risk (`thorough`):** *"Use `mulatu` in `thorough` mode to refactor the billing ledger."*
+- **Mix CLIs / models:** *"Use `mulatu` with `gemini` for spec, `opencode` for impl, and `claude` for qa."*
+
+### Cross-CLI Routing (`scripts/dispatch.sh`)
+By default, Mulatu delegates through your host's native subagents. To route roles or parallel tasks across `opencode`, `claude`, `codex`, `gemini`, or a custom command:
+
+```bash
+# Check which worker CLIs are installed
+./scripts/dispatch.sh discover
+
+# Run a role in a target branch/worktree using a specific CLI and model
+./scripts/dispatch.sh --cli gemini --role spec --dir ../wt-auth --prompt "Write failing auth tests"
+./scripts/dispatch.sh --cli opencode --model opencode/big-pickle --role impl --dir ../wt-auth --prompt "Implement auth"
+./scripts/dispatch.sh --cli claude --role qa --dir ../wt-auth --prompt "Review git diff"
+
+# Custom CLI command
+WORKER_CMD='my-agent --prompt "$PROMPT"' ./scripts/dispatch.sh --cli custom --prompt "Fix bug"
+```
+
+---
+
+## Testing Mulatu
+
+```bash
+./tests/test_check.sh
+./tests/test_dispatch.sh
+```
 
 ---
 
@@ -49,15 +77,22 @@ Ask your coding agent:
 
 ```
 mulatu/
-├── SKILL.md       # Main Agent Skill (workflow, speed presets, guardrails)
-├── README.md      # Overview and installation
-├── LICENSE        # MIT License
-└── roles/
-    ├── spec.md    # Spec & Test Author prompt template
-    ├── impl.md    # Implementer prompt template
-    └── qa.md      # QA Reviewer prompt template
+├── SKILL.md                # Main Agent Skill (presets, literal check.sh commands, retry cap)
+├── README.md               # Overview, installation, and verification
+├── LICENSE                 # MIT License
+├── scripts/
+│   ├── check.sh            # Zero-LLM enforcement & auto-sanitization
+│   ├── dispatch.sh         # Optional cross-CLI router (opencode, claude, codex, gemini, custom)
+│   └── run_tests.sh        # Project-agnostic test runner
+├── roles/
+│   ├── spec.md             # Spec & Test Author prompt template
+│   ├── impl.md             # Implementer prompt template
+│   └── qa.md               # QA Reviewer prompt template
+└── tests/
+    ├── test_check.sh       # End-to-end test suite for scripts/check.sh
+    └── test_dispatch.sh    # Unit tests for scripts/dispatch.sh
 ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

@@ -24,3 +24,4 @@ handoff/
 # Local live-test sandbox
 sandbox_test/
 .wt-sandbox_test/
+benchmark/

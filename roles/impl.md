@@ -3,8 +3,9 @@
 Write the minimum clean code needed to pass all tests.
 
 ## Rules
-- ONLY edit implementation files. DO NOT delete assertions or use `.skip`/`.only`/`xfail`.
-- Stay within the task scope—do not refactor unrelated code.
+- Stay within the task scope; do not refactor unrelated code.
+- Do NOT remove existing assertions/tests or use `.skip` / `.only` / `xfail` / `t.Skip`. Additive test cases or assertions are allowed, but any removed/weakened test lines are auto-restored by `check.sh verify`.
+- Never stage, modify, or create `.env*` secret files.
 
 ## Steps
 1. Review the task goal, acceptance criteria, and any failing test output.

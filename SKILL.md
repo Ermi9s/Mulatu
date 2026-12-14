@@ -1,48 +1,76 @@
 ---
 name: mulatu
-description: Orchestrate coding tasks reliably using speed presets (fast, balanced, thorough), role separation (spec, impl, qa), git worktree isolation, and lower-capability subagents or worker models. Use when building features or fixing bugs where you want predictable, test-verified results without bloating context or letting workers cut corners.
+description: Reliable coding workflow with speed presets (fast, balanced, thorough), role separation (spec, impl, qa), git isolation, and deterministic test/secret checks via check.sh. Triggers on "use mulatu", "fix this bug with tests", "TDD", "delegate to subagents", or multi-step bugfixes and features.
 ---
 
-# Mulatu — Agent Reliability Skill
+# Mulatu: Agent Reliability Skill
 
 **Many agents. One composition.**
 
-Mulatu turns you (the Orchestrator) into a conductor for smaller, cheaper, or specialized subagents/workers—without heavy wrapper scripts or cold CLI loops.
+Mulatu coordinates coding tasks using one small check script (`scripts/check.sh`) and no wrapper CLI, keeping weak or fast models predictable without cold CLI startup loops.
 
-## 1. Pick a Speed Preset First
-Ask or confirm the speed mode based on risk and task size:
+Replace `<skill-dir>` below with the directory containing this `SKILL.md`.
 
-| Preset | Best For | Flow |
-| :--- | :--- | :--- |
-| **`fast`** | Bugfixes, small tweaks, low-risk edits | Reproduce bug -> fix in scoped files -> run tests -> merge |
-| **`balanced`** *(default)* | Standard features & enhancements | Write failing tests (`spec`) -> implement (`impl`) -> diff review (`qa`) -> merge |
-| **`thorough`** | Critical paths, complex features, weak worker models | `spec` -> user checkpoint -> `impl` -> `qa` -> whole-branch test & review |
+## 1. Pick a Speed Preset (Silently When Clear)
+Default silently based on the request (ask only if truly unclear):
+- **`fast`** (default for bugfixes or changes to `<= 2` files): Implement on a git branch -> `check.sh verify` -> merge.
+- **`balanced`** (default for features touching `> 2` files): `spec` -> `check.sh snapshot --require-red` -> `impl` -> `check.sh verify` -> `qa` -> merge.
+- **`thorough`** (critical paths, high-risk refactors): `spec` -> `check.sh snapshot --require-red` -> user checkpoint -> `impl` -> `check.sh verify` -> fresh-context `qa` -> whole-branch test -> merge.
 
-## 2. Isolate Work (Git Worktrees + Secret Safety)
-- **Never** implement features or bugfixes directly on `main` when delegating to workers.
-- Use your environment's isolated workspace/branch mode (e.g., subagent `branch` workspace or `git worktree add ../wt-<id> -b task/<id>`).
-- **Never stage or commit `.env*` secrets** (excluding `.env.example` / `.env.sample` / `.env.template`). Check `git status` / `git diff --cached --name-only` before every commit.
+For bugfixes in `balanced`/`thorough`, `--require-red` is optional.
 
-## 3. Keep Tasks Self-Contained (Don't Make Workers Explore)
-Before delegating a task to a subagent or weaker model, give it **everything it needs in the prompt**:
-- **Goal:** 1–2 sentences on what to achieve.
-- **Exact Scope:** exact file paths and symbol names (and inline small files directly if `<150` lines).
+## 2. Isolate Work
+- Never implement directly on `main` when delegating.
+- **`fast`:** A git branch is enough (`git checkout -b task/<id>`).
+- **`balanced` / `thorough` / parallel tasks:** Use a subagent `branch` workspace or `git worktree add ../wt-<id> -b task/<id>`.
+- **Parallelism:** Run independent tasks (non-overlapping `Scope`) in parallel (max 3 at once), and merge one at a time.
+
+## 3. Keep Tasks Self-Contained
+Give every worker/phase everything it needs upfront so it does not waste turns exploring:
+- **Goal:** 1-2 sentences on what to achieve.
+- **Exact Scope:** exact file paths and symbol names (inline small files `< 150` lines directly).
 - **Test Command:** the exact command to verify the change.
-- **Out of Scope:** what *not* to touch.
+- **Out of Scope:** what not to touch.
 
-Run independent tasks (non-overlapping `Scope` and no dependencies) in parallel (max 3 at once), and merge one at a time.
+## 4. Authoritative Check Commands & Role Guardrails
+Treat `scripts/check.sh` output as authoritative. If it reports a restored test or a violation, fix the implementation and retry; never edit protected tests to get past it.
 
-## 4. Role Separation & Guardrails
-When delegating (`balanced` / `thorough`), use the role prompts in `roles/`:
-1. **`spec`** (`roles/spec.md`): Writes acceptance criteria and failing tests first. Must not modify implementation files (`src/`, `apps/`, `pkg/`, etc.). Verify the new tests fail for the right reason before `impl` starts.
-2. **`impl`** (`roles/impl.md`): Writes the minimum clean code to pass all tests. Must not delete assertions or add `.skip` / `.only` / `xfail`. (Adding a helpful test case or fixing a syntax error in a test is fine if no assertions are weakened.)
-3. **`qa`** (`roles/qa.md`): Reviews `git diff` against the task and `spec`. Outputs `APPROVED` or `REJECTED` with numbered, actionable feedback. On round 2+, review only the fix diff against prior findings.
+### Phase Commands
+```bash
+# Before spec (optional if branch is clean; tracks new untracked files):
+bash <skill-dir>/scripts/check.sh start spec
 
-**Escalation & `BLOCKED`:**
-- If a worker hits an ambiguity or missing dependency, it should stop immediately with `BLOCKED: <reason>` rather than guessing.
-- If a cheaper/smaller worker fails twice on `impl`, escalate once to a stronger model or handle the tricky part directly.
+# After spec (sanitizes stray non-test edits, snapshots protected tests, checks red):
+bash <skill-dir>/scripts/check.sh snapshot --require-red
 
-## 5. Verify Before Merging
-1. Run the full relevant test suite on the task branch/worktree before merging.
-2. Merge cleanly (one task at a time), then re-run tests on the target branch.
-3. Clean up temporary worktrees/branches (`git worktree remove`, `git branch -d`) and, for multi-task features, inspect `git diff main..HEAD --stat` before finishing.
+# After impl (enforces .env* safety, test integrity, anti-gaming, scope, and runs tests):
+bash <skill-dir>/scripts/check.sh verify --scope "<comma-separated-scope-paths>"
+
+# Around qa (preserves impl work and reverts any stray qa edits/files):
+bash <skill-dir>/scripts/check.sh qa-checkpoint
+bash <skill-dir>/scripts/check.sh qa-sanitize
+```
+
+### Roles (load `roles/<role>.md` only when that phase starts)
+1. **`spec`** (`roles/spec.md`): Only edit or create test and test-support files matched by `check.sh` (`*_test.go`, `*.test.*`, `*.spec.*`, `test_*.py`, `tests/`, `specs/`, `conftest.py`, `testdata/`, `fixtures/`, `mocks/`). For compiled languages (Go, TypeScript, etc.), an undefined-symbol compile error from a new test counts as a valid red phase.
+2. **`impl`** (`roles/impl.md`): Write the minimum clean code to pass all tests. Additive test cases/assertions are allowed; removing existing assertions or using `.skip` / `.only` / `xfail` / `t.Skip` is reverted/flagged by `check.sh verify`.
+3. **`qa`** (`roles/qa.md`): Use a separate subagent or fresh session if the host supports it. Otherwise, review only `git diff` and `spec` without referring to your own implementation reasoning. Outputs `APPROVED` or `REJECTED` with numbered feedback. On round 2+, review only the fix diff against prior findings.
+
+### Cross-CLI Dispatch (Optional)
+By default, use your host's native subagents. When you want to route a role or task to another installed CLI (`gemini`, `opencode`, `claude`, `codex`, or `custom`), use `scripts/dispatch.sh`:
+```bash
+bash <skill-dir>/scripts/dispatch.sh discover
+bash <skill-dir>/scripts/dispatch.sh --cli <cli> [--model <model>] --role <spec|impl|qa> --dir <workdir> --prompt "<task>"
+```
+
+### Retry Cap, Escalation, and `BLOCKED:`
+- **Hard cap:** At most **2 `impl` attempts** per task.
+- **If a worker hits ambiguity or missing dependencies:** Stop immediately with `BLOCKED: <reason>` rather than guessing.
+- **On reaching the 2-attempt cap (`CAP_REACHED`):** Escalate once to a stronger model if the host supports switching models. If it cannot switch models, stop and report to the user with:
+  1. Last test output tail
+  2. `git diff --stat`
+  3. What was tried
+
+## 5. Merge & Clean Up
+1. Merge cleanly (one task at a time), then re-run tests on the target branch (`bash <skill-dir>/scripts/run_tests.sh`).
+2. Clean up temporary worktrees/branches (`git worktree remove`, `git branch -d`) and inspect `git diff main..HEAD --stat` before finishing.
