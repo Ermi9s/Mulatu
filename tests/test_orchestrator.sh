@@ -106,7 +106,7 @@ EOF
 MOCK_LOG2="$TMP_BASE/mock_calls_2.log"
 export MOCK_LOG2
 export WORKER_CMD='
-if grep -q "Role: Specification" "$PROMPT_FILE"; then
+if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
   echo "spec" >> "$MOCK_LOG2"
   echo "spec notes" > handoff/spec.md
 elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
@@ -117,7 +117,7 @@ add() { echo \$(( \$1 + \$2 )); }
 EOS
   chmod +x src/math.sh
   echo "impl notes" > handoff/impl.md
-elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
+elif grep -q "Role: QA Reviewer" "$PROMPT_FILE"; then
   echo "qa" >> "$MOCK_LOG2"
   printf "APPROVED\nLooks good.\n" > handoff/qa.md
 fi
@@ -142,7 +142,7 @@ STATE_DIR="$TMP_BASE/state3"
 mkdir -p "$STATE_DIR"
 export STATE_DIR
 export WORKER_CMD='
-if grep -q "Role: Specification" "$PROMPT_FILE"; then
+if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
   echo "spec notes" > handoff/spec.md
 elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
   count=$(cat "$STATE_DIR/impl_count" 2>/dev/null || echo 0)
@@ -159,7 +159,7 @@ EOS
     chmod +x src/math.sh
     echo "fixed on attempt $count" > handoff/impl.md
   fi
-elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
+elif grep -q "Role: QA Reviewer" "$PROMPT_FILE"; then
   qacount=$(cat "$STATE_DIR/qa_count" 2>/dev/null || echo 0)
   qacount=$((qacount + 1))
   echo "$qacount" > "$STATE_DIR/qa_count"
@@ -201,7 +201,7 @@ cat > "$REPO4/mulatu/plan/tasks/05-impl-cheat.md" <<'EOF'
 # Task: Impl tampering test
 EOF
 export WORKER_CMD='
-if grep -q "Role: Specification" "$PROMPT_FILE"; then
+if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
   echo "spec ok" > handoff/spec.md
 elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
   echo "exit 0" > run_tests.sh
@@ -231,7 +231,7 @@ cat > "$REPO4/mulatu/plan/tasks/07-qa-cheat.md" <<'EOF'
 # Task: QA violation test
 EOF
 export WORKER_CMD='
-if grep -q "Role: Specification" "$PROMPT_FILE"; then
+if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
   echo "spec ok" > handoff/spec.md
 elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
   cat > src/math.sh <<EOS
@@ -239,7 +239,7 @@ elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
 add() { echo \$(( \$1 + \$2 )); }
 EOS
   chmod +x src/math.sh
-elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
+elif grep -q "Role: QA Reviewer" "$PROMPT_FILE"; then
   echo "# qa touched src" >> src/math.sh
   echo "APPROVED" > handoff/qa.md
 fi
@@ -314,5 +314,43 @@ if (cd "$REPO7" && IMPL_PATHS="apps/ config/" ./mulatu/task.sh 10-django-paths s
 fi
 [ "$(cat "$REPO7/mulatu/plan/status/10-django-paths")" = "failed:role-violation:spec" ] || fail "expected failed:role-violation:spec for IMPL_PATHS"
 pass "configurable IMPL_PATHS"
+
+# 11. Test spec 1-retry recovery + QA_MODEL + handoff/diff.patch
+REPO8="$(setup_target_repo repo8)"
+(cd "$REPO8" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+cat > "$REPO8/mulatu/plan/tasks/11-spec-retry-qa-model.md" <<'EOF'
+# Task: Spec retry + QA_MODEL + diff.patch
+EOF
+STATE8="$TMP_BASE/state8"
+mkdir -p "$STATE8"
+export STATE8
+export WORKER_CMD='
+if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
+  sc=$(cat "$STATE8/spec_c" 2>/dev/null || echo 0)
+  sc=$((sc + 1))
+  echo "$sc" > "$STATE8/spec_c"
+  if [ "$sc" -eq 1 ]; then
+    echo "# accidental edit" >> src/math.sh
+  else
+    echo "spec recovered" > handoff/spec.md
+  fi
+elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
+  cat > src/math.sh <<EOS
+#!/usr/bin/env bash
+add() { echo \$(( \$1 + \$2 )); }
+EOS
+  chmod +x src/math.sh
+  echo "impl ok" > handoff/impl.md
+elif grep -q "Role: QA Reviewer" "$PROMPT_FILE"; then
+  [ -f handoff/diff.patch ] || exit 2
+  [ "${MODEL_OVERRIDE:-}" = "qa-strong" ] || exit 3
+  echo "APPROVED" > handoff/qa.md
+fi
+'
+(cd "$REPO8" && ./mulatu/task.sh 11-spec-retry-qa-model spec --speed balanced)
+[ "$(cat "$REPO8/mulatu/plan/status/11-spec-retry-qa-model")" = "spec_done" ] || fail "spec 1-retry recovery failed"
+(cd "$REPO8" && QA_MODEL=qa-strong ./mulatu/task.sh 11-spec-retry-qa-model build --speed balanced)
+[ "$(cat "$REPO8/mulatu/plan/status/11-spec-retry-qa-model")" = "approved" ] || fail "QA_MODEL / diff.patch failed"
+pass "spec 1-retry recovery + QA_MODEL + handoff/diff.patch"
 
 echo "All orchestrator tests passed!"

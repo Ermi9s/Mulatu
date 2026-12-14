@@ -4,7 +4,7 @@
 
 **Many agents. One composition.**
 
-Mulatu is a lightweight, tool-agnostic git-worktree orchestrator built to make lower-capability, smaller, and local coding models reliable on real codebases.
+Mulatu is a lightweight, tool-agnostic **reliability harness** for coding agents—designed to keep lower-capability, smaller, and local models safe and predictable on real codebases.
 
 Instead of asking a small or budget model to build an entire feature in one shot—where it is likely to lose context, hallucinate architecture, or break unrelated files—Mulatu separates **planning & review** from **execution**:
 
@@ -190,6 +190,8 @@ The agent will:
 | `TEST_PATHS` | `tests/ specs/` | Space-separated test/spec directories checksummed after `spec` (e.g. `TEST_PATHS="apps/ tests/"` for Django) |
 | `WORKER_CLI` / `--worker` | auto-detect | `opencode`, `claude`, `codex`, `gemini`, or `custom` |
 | `WORKER_MODEL` / `--model` | CLI default | Model identifier passed to the worker CLI |
+| `SPEC_MODEL` | `WORKER_MODEL` | Optional model override for the `spec` phase |
+| `QA_MODEL` | `WORKER_MODEL` | Optional stronger model override for the `qa` diff review |
 | `ESCALATE_MODEL` | unset | Stronger model used for 1 final `impl` attempt if `MAX_IMPL` is exhausted |
 | `WORKER_BIN` | resolved via `PATH` | Explicit path to the worker executable |
 | `WORKER_CMD` | unset | Custom shell command (sets `WORKER_CLI=custom`; receives `$PROMPT` & `$PROMPT_FILE`) |

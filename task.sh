@@ -10,7 +10,7 @@
 #
 # Env overrides:
 #   SPEED, MAX_IMPL, MAX_QA, IMPL_PATHS (default "src/"), TEST_PATHS (default "tests/ specs/"),
-#   WORKER_CLI, WORKER_BIN, WORKER_MODEL, ESCALATE_MODEL, WORKER_CMD,
+#   WORKER_CLI, WORKER_BIN, WORKER_MODEL, SPEC_MODEL, QA_MODEL, ESCALATE_MODEL, WORKER_CMD,
 #   WORKER_TIMEOUT (default 600s, 0=none), REQUIRE_RED_SPEC (default 1),
 #   TEST_OUTPUT_LINES (default 80), FEATURE_BRANCH
 set -uo pipefail
@@ -32,6 +32,8 @@ shift 2
 SPEED="${SPEED:-}"
 WORKER_CLI="${WORKER_CLI:-}"
 WORKER_MODEL="${WORKER_MODEL:-}"
+SPEC_MODEL="${SPEC_MODEL:-}"
+QA_MODEL="${QA_MODEL:-}"
 ESCALATE_MODEL="${ESCALATE_MODEL:-}"
 WORKER_BIN="${WORKER_BIN:-}"
 WORKER_CMD="${WORKER_CMD:-}"
@@ -354,19 +356,48 @@ invoke_worker() {
 run() {  # run <role> [extra instructions] [model_override]
   local role="$1"
   local extra="${2:-}"
-  local model_override="${3:-$WORKER_MODEL}"
+  local default_model="$WORKER_MODEL"
+  [ "$role" = "spec" ] && [ -n "$SPEC_MODEL" ] && default_model="$SPEC_MODEL"
+  [ "$role" = "qa" ] && [ -n "$QA_MODEL" ] && default_model="$QA_MODEL"
+  local model_override="${3:-$default_model}"
+
+  local ctx_lines=""
+  [ -f "$WT/.ctx/PLAN.md" ] && ctx_lines+="- Feature plan: .ctx/PLAN.md"$'\n'
+  [ -d "$WT/.ctx/log" ] && [ -n "$(ls -A "$WT/.ctx/log" 2>/dev/null)" ] && ctx_lines+="- Completed task notes: .ctx/log/"$'\n'
+  [ -f "$WT/handoff/spec.md" ] && ctx_lines+="- Spec notes: handoff/spec.md"$'\n'
+  [ -f "$WT/handoff/test-summary.txt" ] && ctx_lines+="- Failing test summary: handoff/test-summary.txt"$'\n'
+  [ -f "$WT/handoff/qa.md" ] && ctx_lines+="- Previous QA feedback: handoff/qa.md"$'\n'
+  [ -f "$WT/handoff/diff.patch" ] && [ "$role" = "qa" ] && ctx_lines+="- Implementation diff: handoff/diff.patch"$'\n'
+
   local prompt
   prompt="$(cat "$ROLES_DIR/$role.md")
 
-Task (also in .ctx/task.md):
+Task (.ctx/task.md):
 $(cat "$WT/.ctx/task.md")
 
-Context: .ctx/PLAN.md is the overall feature plan and .ctx/log/ holds notes from completed tasks. Read them first so your work fits what exists. The task may list reference assets (images, diagrams, PDFs) under References: open them with your file reading tool when the text leaves any doubt, and always for UI, layout, or architecture details.
-Run the test suite with: $DIR/run_tests.sh (from your current directory).
-$extra
-Read handoff/ for notes from other roles, and handoff/test-summary.txt (tail of test output; full log in handoff/test-output.txt) if present.
-When finished, write your notes to handoff/$role.md and exit."
+${ctx_lines:+Context:
+$ctx_lines}Test command: $DIR/run_tests.sh (run from your current directory).
+${extra:+$extra
+}Write your output to handoff/$role.md and exit."
   invoke_worker "$prompt" "$model_override"
+}
+
+revert_impl_paths_for_spec() {
+  local base="$1"
+  local files non_test_files
+  files="$(changed_since "$base")"
+  non_test_files="$(echo "$files" | grep -vE '(^|/)(specs|tests?)/|(\.test\.|\.spec\.|_test\.go$|test_[^/]*\.py$)' || true)"
+  local prefix f
+  for prefix in $IMPL_PATHS; do
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      if git -C "$WT" ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+        git -C "$WT" checkout -q "$base" -- "$f" 2>/dev/null || git -C "$WT" checkout -q -- "$f" 2>/dev/null || true
+      else
+        rm -f "$WT/$f"
+      fi
+    done < <(echo "$non_test_files" | grep -E "(^|/)${prefix}" || true)
+  done
 }
 
 run_impl_attempt() {
@@ -387,7 +418,12 @@ spec)
   prep
   BASE="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD)"
   run spec || fail spec-agent
-  enforce_role spec "$BASE" || fail "role-violation:spec"
+  if ! enforce_role spec "$BASE"; then
+    echo "[$ID] spec touched implementation files; reverting IMPL_PATHS and retrying once"
+    revert_impl_paths_for_spec "$BASE"
+    run spec "RETRY: Your previous attempt modified implementation files. ONLY edit test/spec files." || fail spec-agent
+    enforce_role spec "$BASE" || fail "role-violation:spec"
+  fi
   snapshot_tests
   if [ "$REQUIRE_RED_SPEC" = "1" ]; then
     if run_test_suite; then
@@ -445,7 +481,8 @@ build)
 
     echo "[$ID] qa round $round"
     QA_BASE="$(git -C "$WT" rev-parse HEAD)"
-    run qa "Review everything this task changed with: git diff $BASE HEAD (this replaces the diff command in your instructions)." || fail qa-agent
+    git -C "$WT" diff "$BASE" HEAD > "$WT/handoff/diff.patch" 2>/dev/null || true
+    run qa "Review handoff/diff.patch against .ctx/task.md." || fail qa-agent
     enforce_role qa "$QA_BASE" || fail "role-violation:qa"
     if head -n 3 "$WT/handoff/qa.md" 2>/dev/null | grep -qiE '^[[:space:]]*APPROVED\b'; then
       mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"

@@ -20,8 +20,8 @@ Your jobs: choose speed mode, plan, dispatch, run review checkpoints (when enabl
 - Read the feature/bug description and open any referenced images, diagrams, or PDFs.
   Scan the codebase: layout, related modules, conventions, test setup, integration points.
 - Write `mulatu/plan/PLAN.md`: summary, codebase findings, source assets (if any), and open questions with chosen assumptions. (For `fast` single-task bugfixes, a brief 5-line `PLAN.md` is enough.)
-- Write `mulatu/plan/tasks/NN-slug.md` per task. The filename without `.md` is the `<id>`. Each has:
-  Title, Goal, Scope (files/dirs it will touch), Depends on (`none` or task ids), Behavior notes, References (if any), Out of scope.
+- Write `mulatu/plan/tasks/NN-slug.md` per task. The filename without `.md` is the `<id>`. Keep tasks **self-contained** so workers do not waste turns rediscovering the codebase:
+  Title, Goal, Exact Scope (file paths + symbol names), Depends on (`none` or task ids), Behavior notes, Out of scope.
 - Task size: one coherent behavior, a few files, small enough for one spec/impl/review cycle. Prefer vertical slices.
 - Parallelism: two tasks may run at the same time only if neither depends on the other and their Scope lists do not overlap. Never run more than 3 workers at once.
 - Show the plan grouped into waves and wait for approval (unless the user asked to run unattended or chose `fast` for a single obvious bugfix).
