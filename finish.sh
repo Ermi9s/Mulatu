@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Usage: ./mulatu/finish.sh <task-id>     (run from the repo root or mulatu dir)
-# Verifies clean tree, tests task branch in its worktree before merging,
-# merges an approved task branch, runs post-merge tests, and cleans up.
-# Exit codes: 0 merged, 1 not approved / dirty tree / pre-merge test fail, 2 merge conflict, 3 tests fail after merge.
+# Usage: ./mulatu/finish.sh <task-id>
+# Merges an approved task branch, runs tests, and cleans up the worktree.
+# Exit codes: 0 merged, 1 not approved / dirty tree / pre-merge test fail, 2 merge conflict, 3 post-merge test fail.
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,18 +13,21 @@ WT="$(dirname "$ROOT")/.wt-$(basename "$ROOT")/$ID"
 
 [ "$(cat "$PLAN_DIR/status/$ID" 2>/dev/null)" = "approved" ] || { echo "Task $ID is not approved." >&2; exit 1; }
 
-# Refuse to merge into a dirty tree
 if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
   echo "Working tree is dirty. Commit or stash before finish." >&2
   git -C "$ROOT" status --short >&2
   exit 1
 fi
 
-# Test the task branch in its own worktree BEFORE merging
+# Skip duplicate pre-merge test run if task/<id> HEAD matches the green SHA from task.sh
 if [ -d "$WT" ]; then
-  if ! (cd "$WT" && "$DIR/run_tests.sh" > "$PLAN_DIR/logs/$ID.pre-merge-test.log" 2>&1); then
-    echo "Tests fail on task/$ID worktree. Not merging. See $PLAN_DIR/logs/$ID.pre-merge-test.log" >&2
-    exit 1
+  wt_sha="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+  green_sha="$(cat "$PLAN_DIR/status/$ID.green_sha" 2>/dev/null || true)"
+  if [ -z "$green_sha" ] || [ "$wt_sha" != "$green_sha" ]; then
+    if ! (cd "$WT" && "$DIR/run_tests.sh" > "$PLAN_DIR/logs/$ID.pre-merge-test.log" 2>&1); then
+      echo "Tests fail on task/$ID worktree. Not merging. See $PLAN_DIR/logs/$ID.pre-merge-test.log" >&2
+      exit 1
+    fi
   fi
 fi
 

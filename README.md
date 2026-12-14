@@ -41,16 +41,15 @@ Mulatu is a lightweight, tool-agnostic **reliability harness** for coding agents
 ```bash
 cd /path/to/your-project
 git clone <this-repo-url> mulatu
-./mulatu/setup.sh
-./mulatu/setup_ide.sh   # optional: --agent-file CLAUDE.md | .cursorrules
+./mulatu/setup.sh       # optional: --agent-file CLAUDE.md | .cursorrules
 ```
-`setup_ide.sh` creates `mulatu/plan/`, excludes runtime state (`.ctx/`, `handoff/`, `mulatu/plan/`) via `.git/info/exclude`, and appends orchestration instructions to `AGENTS.md`. (`worktree_setup.sh` also excludes `.env` and `.env.*`.)
+`setup.sh` creates `mulatu/plan/`, excludes runtime state and `.env*` via `.git/info/exclude`, and appends a pointer to `SKILL.md` / `ORCHESTRATION.md` in `AGENTS.md`.
 
 ### 2. Run via an AI IDE / Chat Agent
 Tell your agent (Cursor, Antigravity, Claude Code, Windsurf, etc.):
-> *"Read `mulatu/ORCHESTRATION.md` and build the feature described in `features/billing.md`."*
+> *"Use `mulatu/SKILL.md` to build the feature described in `features/billing.md`."*
 
-The agent will plan tasks in `mulatu/plan/tasks/`, dispatch workers in the background, poll `./mulatu/status.sh`, and merge approved tasks with `./mulatu/finish.sh <id>`.
+The agent plans tasks in `mulatu/plan/tasks/`, dispatches workers in the background, checks `mulatu/plan/status/<id>.summary`, and merges approved tasks with `./mulatu/finish.sh <id>`.
 
 ### 3. Or run manually from the terminal
 ```bash
@@ -151,16 +150,14 @@ You can also mix models **within a single task** by setting `SPEC_MODEL`, `QA_MO
 
 ```
 mulatu/
-├── ORCHESTRATION.md    # Protocol read by the Orchestrator agent
+├── SKILL.md            # Skill entrypoint for AI coding agents
+├── ORCHESTRATION.md    # Full orchestration protocol
 ├── README.md           # This guide
 ├── LICENSE             # MIT License
-├── setup.sh            # Verifies prerequisites and executable permissions
-├── setup_ide.sh        # Initializes plan dirs, git excludes, and agent pointer
+├── setup.sh            # Initializes plan dirs, git excludes, and agent pointer
 ├── task.sh             # Runs spec / build / quick phases in isolated worktrees
-├── status.sh           # Prints compact one-line-per-task summaries
 ├── finish.sh           # Merges approved task branch, runs tests, cleans up
 ├── run_tests.sh        # Project-agnostic test runner
-├── worktree_setup.sh   # Symlinks node_modules/.venv and copies .env* into worktrees
 ├── roles/
 │   ├── spec.md         # Specification & Test Author role prompt
 │   ├── impl.md         # Implementer role prompt

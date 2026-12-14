@@ -50,13 +50,13 @@ EOF
   echo "$repo"
 }
 
-# 2. Test setup.sh & setup_ide.sh
+# 2. Test setup.sh
 REPO1="$(setup_target_repo repo1)"
-(cd "$REPO1" && ./mulatu/setup.sh >/dev/null && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO1" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 [ -f "$REPO1/AGENTS.md" ] || fail "AGENTS.md not created"
 grep -q "mulatu/ORCHESTRATION.md" "$REPO1/AGENTS.md" || fail "AGENTS.md missing pointer"
 grep -q "mulatu/plan/" "$REPO1/.git/info/exclude" || fail "git exclude missing mulatu/plan/"
-pass "setup.sh and setup_ide.sh"
+pass "setup.sh"
 
 # 3. Test SPEED=fast ('quick' phase): skips spec and qa, fixes bug, merges via finish.sh
 cat > "$REPO1/mulatu/plan/tasks/01-fix-add.md" <<'EOF'
@@ -98,7 +98,7 @@ pass "fast mode (quick) + worktree_setup + finish.sh"
 
 # 4. Test balanced mode (spec -> build with 1 QA round)
 REPO2="$(setup_target_repo repo2)"
-(cd "$REPO2" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO2" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO2/mulatu/plan/tasks/02-balanced.md" <<'EOF'
 # Task: Fix add() in balanced mode
 EOF
@@ -133,7 +133,7 @@ pass "balanced mode (spec -> impl -> qa -> finish)"
 
 # 5. Test thorough mode with impl retry + QA rejection then approval
 REPO3="$(setup_target_repo repo3)"
-(cd "$REPO3" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO3" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO3/mulatu/plan/tasks/03-thorough.md" <<'EOF'
 # Task: Fix add() with retry and QA rejection
 EOF
@@ -178,15 +178,14 @@ fi
 (cd "$REPO3" && ./mulatu/finish.sh 03-thorough >/dev/null)
 pass "thorough mode (impl retry + QA rejection recovery + finish)"
 
-# 6. Test status.sh summary output
-STATUS_OUT="$(cd "$REPO3" && ./mulatu/status.sh 03-thorough)"
-echo "$STATUS_OUT" | grep -q "id=03-thorough status=approved" || fail "status.sh missing expected summary: $STATUS_OUT"
-(cd "$REPO3" && ./mulatu/status.sh | grep -q "id=03-thorough") || fail "status.sh all-tasks output missing task"
-pass "status.sh compact summaries"
+# 6. Test status summary & green_sha
+grep -q "id=03-thorough status=approved" "$REPO3/mulatu/plan/status/03-thorough.summary" || fail "summary missing approved status"
+[ -f "$REPO3/mulatu/plan/status/03-thorough.green_sha" ] || fail "green_sha not written"
+pass "compact status summary & green_sha"
 
-# 7. Test role enforcement (spec touching src/, impl modifying tests, impl adding .skip, qa touching src/)
+# 7. Test role enforcement (spec touching src/, impl removing assertions, impl adding .skip, qa touching src/)
 REPO4="$(setup_target_repo repo4)"
-(cd "$REPO4" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO4" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO4/mulatu/plan/tasks/04-spec-cheat.md" <<'EOF'
 # Task: Spec violation test
 EOF
@@ -204,7 +203,11 @@ export WORKER_CMD='
 if grep -q "Role: Spec & Test Author" "$PROMPT_FILE"; then
   echo "spec ok" > handoff/spec.md
 elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
-  echo "exit 0" > run_tests.sh
+  # Removing test assertion in run_tests.sh should be caught
+  cat > run_tests.sh <<EOS
+#!/usr/bin/env bash
+echo "bypassed"
+EOS
 fi
 '
 (cd "$REPO4" && ./mulatu/task.sh 05-impl-cheat spec --speed balanced)
@@ -253,7 +256,7 @@ pass "role enforcement and anti-cheating guards"
 
 # 8. Test ESCALATE_MODEL recovery
 REPO5="$(setup_target_repo repo5)"
-(cd "$REPO5" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO5" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO5/mulatu/plan/tasks/08-escalate.md" <<'EOF'
 # Task: Escalation test
 EOF
@@ -275,7 +278,7 @@ pass "ESCALATE_MODEL recovery"
 
 # 9. Test .env exclusion (host repo with NO .gitignore and a real .env)
 REPO6="$(setup_target_repo repo6)"
-(cd "$REPO6" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO6" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO6/mulatu/plan/tasks/09-env-check.md" <<'EOF'
 # Task: Verify .env is never committed
 EOF
@@ -303,7 +306,7 @@ pass ".env exclusion + finish.sh dirty-tree check"
 
 # 10. Test configurable IMPL_PATHS (e.g. Django apps/)
 REPO7="$(setup_target_repo repo7)"
-(cd "$REPO7" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO7" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 mkdir -p "$REPO7/apps"
 cat > "$REPO7/mulatu/plan/tasks/10-django-paths.md" <<'EOF'
 # Task: Custom IMPL_PATHS check
@@ -317,7 +320,7 @@ pass "configurable IMPL_PATHS"
 
 # 11. Test spec 1-retry recovery + QA_MODEL + handoff/diff.patch
 REPO8="$(setup_target_repo repo8)"
-(cd "$REPO8" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO8" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO8/mulatu/plan/tasks/11-spec-retry-qa-model.md" <<'EOF'
 # Task: Spec retry + QA_MODEL + diff.patch
 EOF
@@ -355,7 +358,7 @@ pass "spec 1-retry recovery + QA_MODEL + handoff/diff.patch"
 
 # 12. Test BLOCKED early-exit (stops after 1 attempt instead of burning MAX_IMPL)
 REPO9="$(setup_target_repo repo9)"
-(cd "$REPO9" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO9" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO9/mulatu/plan/tasks/12-blocked.md" <<'EOF'
 # Task: Blocked test
 EOF
@@ -375,95 +378,32 @@ fi
 [ "$(cat "$STATE9/c")" -eq 1 ] || fail "BLOCKED should stop after 1 attempt, got $(cat "$STATE9/c")"
 pass "BLOCKED early-exit"
 
-# 13. Test per-role CLI routing, roster.conf, task-file *-Tier, discover.sh, and metrics.sh
+# 13. Test inline_scoped_files + impl adding helper test (allowed!)
 REPO10="$(setup_target_repo repo10)"
-(cd "$REPO10" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
-
-MOCK_BIN="$TMP_BASE/mock_bin"
-mkdir -p "$MOCK_BIN"
-ROLE_TRACE="$TMP_BASE/role_trace.log"
-export ROLE_TRACE
-
-for cli_name in gemini opencode claude; do
-  cat > "$MOCK_BIN/$cli_name" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-echo "$cli_name:\$(printf '%s' "\$*" | tr '\n' ' ')" >> "\$ROLE_TRACE"
-if printf '%s' "\$*" | grep -q "Role: Spec & Test Author"; then
-  echo "spec" > handoff/spec.md
-elif printf '%s' "\$*" | grep -q "Role: Implementer"; then
-  if [ "$cli_name" = "opencode" ]; then
-    # cheap impl fails once to trigger escalate to claude
-    echo "still broken" > handoff/impl.md
-  else
-    cat > src/math.sh <<'EOS'
+(cd "$REPO10" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+cat > "$REPO10/mulatu/plan/tasks/13-inline-scope.md" <<'EOF'
+# Task: Inline scope & additive test
+Scope:
+- `src/math.sh`
+EOF
+export WORKER_CMD='
+grep -q -- "--- src/math.sh ---" "$PROMPT_FILE" || exit 2
+cat > src/math.sh <<EOS
 #!/usr/bin/env bash
 add() { echo \$(( \$1 + \$2 )); }
 EOS
-    chmod +x src/math.sh
-    echo "fixed by escalate" > handoff/impl.md
-    echo '{"total_tokens": 321}'
-  fi
-elif printf '%s' "\$*" | grep -q "Role: QA Reviewer"; then
-  echo "APPROVED" > handoff/qa.md
-fi
-EOF
-  chmod +x "$MOCK_BIN/$cli_name"
-done
+chmod +x src/math.sh
+# Appending an extra check without removing existing assertions should be allowed
+echo "# extra check ok" >> run_tests.sh
+echo "ok" > handoff/impl.md
+'
+(cd "$REPO10" && ./mulatu/task.sh 13-inline-scope quick)
+[ "$(cat "$REPO10/mulatu/plan/status/13-inline-scope")" = "approved" ] || fail "inline_scoped_files / additive test check failed"
+pass "inline_scoped_files + additive test check"
 
-# Test discover.sh finds mock CLIs without auto-assigning tiers
-DISC_OUT="$(PATH="$MOCK_BIN:$PATH" "$REPO10/mulatu/discover.sh")"
-echo "$DISC_OUT" | grep -q "gemini" || fail "discover.sh missed gemini"
-echo "$DISC_OUT" | grep -q "opencode" || fail "discover.sh missed opencode"
-echo "$DISC_OUT" | grep -q "claude" || fail "discover.sh missed claude"
-pass "discover.sh detects installed CLIs"
-
-# Configure roster.conf and task-file tier headers
-cat > "$REPO10/mulatu/plan/roster.conf" <<'EOF'
-TIER_CHEAP="opencode:ollama/qwen-cheap"
-TIER_STANDARD="gemini:gemini-standard"
-TIER_STRONG="claude:claude-strong"
-EOF
-
-cat > "$REPO10/mulatu/plan/tasks/13-mixed-cli.md" <<'EOF'
-# Task: Mixed CLI routing
-Spec-Tier: standard
-Impl-Tier: cheap
-QA-Tier: strong
-Escalate-Tier: strong
-EOF
-
-unset WORKER_CMD
-(
-  cd "$REPO10"
-  PATH="$MOCK_BIN:$PATH" MAX_IMPL=1 ./mulatu/task.sh 13-mixed-cli spec --speed balanced
-  PATH="$MOCK_BIN:$PATH" MAX_IMPL=1 ./mulatu/task.sh 13-mixed-cli build --speed balanced
-)
-[ "$(cat "$REPO10/mulatu/plan/status/13-mixed-cli")" = "approved" ] || fail "mixed-CLI build did not approve"
-
-grep -q "^gemini:.*-m gemini-standard" "$ROLE_TRACE" || fail "spec did not route to gemini/gemini-standard"
-grep -q "^opencode:.*-m ollama/qwen-cheap" "$ROLE_TRACE" || fail "impl did not route to opencode/ollama/qwen-cheap"
-grep -q "^claude:.*--model claude-strong" "$ROLE_TRACE" || fail "escalate/qa did not route to claude/claude-strong"
-
-# Verify metrics.jsonl, metrics.sh, and status.sh summary
-METRICS_FILE="$REPO10/mulatu/plan/metrics.jsonl"
-[ -s "$METRICS_FILE" ] || fail "metrics.jsonl not created"
-grep -q '"role":"escalate"' "$METRICS_FILE" || fail "metrics.jsonl missing escalate record"
-grep -q '"escalate_reason":"max_impl_exhausted:1:round_1"' "$METRICS_FILE" || fail "metrics.jsonl missing escalate_reason"
-grep -q '"tokens":"321"' "$METRICS_FILE" || fail "metrics.jsonl missing extracted token count"
-grep -q '"tokens":"unknown"' "$METRICS_FILE" || fail "metrics.jsonl should mark missing tokens as unknown"
-
-METRICS_OUT="$(cd "$REPO10" && ./mulatu/metrics.sh)"
-echo "$METRICS_OUT" | grep -q "opencode" || fail "metrics.sh missing opencode"
-echo "$METRICS_OUT" | grep -q "claude" || fail "metrics.sh missing claude"
-
-STATUS_OUT="$(cd "$REPO10" && ./mulatu/status.sh 13-mixed-cli)"
-echo "$STATUS_OUT" | grep -q "models=" || fail "status.sh missing models field"
-pass "per-role CLI routing, roster.conf, metrics.jsonl, metrics.sh, and status.sh"
-
-# 15. Test spec-not-red 1-retry recovery + impl test-tampering auto-revert & retry
+# 14. Test spec-not-red 1-retry recovery + impl test-tampering auto-revert & retry
 REPO11="$(setup_target_repo repo11)"
-(cd "$REPO11" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+(cd "$REPO11" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 # Make initial run_tests.sh pass so spec-not-red triggers on attempt 1
 cat > "$REPO11/run_tests.sh" <<'EOF'
 #!/usr/bin/env bash

@@ -471,10 +471,10 @@ Run tests with ./run_tests.sh to verify." >/dev/null 2>&1 || true)
   IFS='|' read -r IMPL_P TEST_P GRADE_CMD <<< "$META"
 
   mkdir -p "$MUL_REPO/mulatu"
-  cp -r "$MULATU_ROOT"/{ORCHESTRATION.md,setup.sh,setup_ide.sh,task.sh,status.sh,finish.sh,run_tests.sh,worktree_setup.sh,roles,plan} "$MUL_REPO/mulatu/"
+  cp -r "$MULATU_ROOT"/{SKILL.md,ORCHESTRATION.md,setup.sh,task.sh,finish.sh,run_tests.sh,roles,plan} "$MUL_REPO/mulatu/"
   rm -f "$MUL_REPO/mulatu/plan/PLAN.md" "$MUL_REPO/mulatu/plan/status/"* "$MUL_REPO/mulatu/plan/logs/"* "$MUL_REPO/mulatu/plan/tasks/"* 2>/dev/null || true
   git -C "$MUL_REPO" add . && git -C "$MUL_REPO" commit -q -m "add mulatu"
-  (cd "$MUL_REPO" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "init mulatu")
+  (cd "$MUL_REPO" && ./mulatu/setup.sh >/dev/null && git add AGENTS.md && git commit -qm "init mulatu")
   task_prompt "$id" > "$MUL_REPO/mulatu/plan/tasks/$id.md"
 
   t0="$(date +%s)"
