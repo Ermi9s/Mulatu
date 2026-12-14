@@ -10,6 +10,7 @@ Your jobs: choose speed mode, plan, dispatch, run review checkpoints (when enabl
 - The working tree must be clean. Commit any feature description/assets first.
 - Create or switch to branch `feature/<name>` (or `fix/<name>`). Run commands from the repo root on that branch.
 - `mkdir -p mulatu/plan/tasks mulatu/plan/status mulatu/plan/logs mulatu/plan/done`
+- **Resume ledger (`mulatu/plan/progress.md`):** If it exists, read it first and resume from the first unfinished task. Otherwise create it; record each merged task and any minor judgment calls as `Ruling: <what> — <why> — <cost if wrong>` instead of stalling on trivial ambiguities.
 - **Ask the user (or confirm) the Speed Preset** before dispatching:
   - **`fast`** (Bugfixes, small tweaks, low-risk changes): Skips the separate `spec` phase, spec checkpoint, and `qa` agent review. Runs `impl` + test verification directly (`MAX_IMPL=2`, `MAX_QA=0`).
   - **`balanced`** *(default)* (Standard features): Runs `spec` -> `build` with 1 QA round (`MAX_IMPL=3`, `MAX_QA=1`).
@@ -41,7 +42,7 @@ For each ready task (all of its dependencies merged):
   ```
 
 Never wait on a worker in the foreground. Poll `./mulatu/status.sh` (or `cat mulatu/plan/status/<id>`) every 30 to 60 seconds for compact one-line summaries without reading full logs.
-Statuses: `spec_running`, `spec_done`, `build_running`, `approved`, `failed:<reason>`.
+Statuses: `spec_running`, `spec_done`, `build_running`, `approved`, `blocked`, `failed:<reason>`.
 If a status has not changed for 10 minutes, tail `mulatu/plan/logs/<id>.log`.
 
 ## 3. Spec checkpoint (`balanced` / `thorough`)
@@ -67,12 +68,16 @@ Exit codes:
 
 After a merge, tasks that depended on it become ready.
 
-## 6. Failures
-`failed:tests` or `failed:qa`: read `mulatu/plan/logs/<id>.log` and the worktree's `handoff/` notes.
+## 6. Failures & Blocked Tasks
+- `blocked`: worker hit an ambiguity or missing dependency (written as `BLOCKED: ...` in `handoff/spec.md` or `handoff/impl.md`). Read it, tighten the task file (or make a `Ruling:` in `progress.md`), and rerun; ask the user only if genuinely ambiguous.
+- `failed:tests` or `failed:qa`: read `mulatu/plan/logs/<id>.log` and the worktree's `handoff/` notes.
 Look for "Suspect tests" in `handoff/impl.md`. Decide: correct the spec and tests then rerun `build`, tighten the task file and rerun `spec`, or ask the user. At most 2 reruns per task, then ask the user.
 
-## 7. Finish
-When `mulatu/plan/tasks` is empty: run `./mulatu/run_tests.sh` on the feature branch and summarize what was built per task (`mulatu/plan/log/<id>/`), assumptions made, and open questions.
+## 7. Finish & Whole-Branch Check
+When `mulatu/plan/tasks` is empty:
+1. Run `./mulatu/run_tests.sh` on the feature branch.
+2. Inspect the whole-branch diff (`git diff main..HEAD --stat` and key changes) to catch any cross-task integration drift.
+3. Update `mulatu/plan/progress.md` and summarize what was built per task (`mulatu/plan/log/<id>/`), rulings made, and open questions.
 
 ## Rules
 - Do not edit `src/`, `tests/`, or `specs/` of a task while its worker is running.

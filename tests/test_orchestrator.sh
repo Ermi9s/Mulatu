@@ -353,4 +353,26 @@ fi
 [ "$(cat "$REPO8/mulatu/plan/status/11-spec-retry-qa-model")" = "approved" ] || fail "QA_MODEL / diff.patch failed"
 pass "spec 1-retry recovery + QA_MODEL + handoff/diff.patch"
 
+# 12. Test BLOCKED early-exit (stops after 1 attempt instead of burning MAX_IMPL)
+REPO9="$(setup_target_repo repo9)"
+(cd "$REPO9" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+cat > "$REPO9/mulatu/plan/tasks/12-blocked.md" <<'EOF'
+# Task: Blocked test
+EOF
+STATE9="$TMP_BASE/state9"
+mkdir -p "$STATE9"
+export STATE9
+export WORKER_CMD='
+c=$(cat "$STATE9/c" 2>/dev/null || echo 0)
+c=$((c + 1))
+echo "$c" > "$STATE9/c"
+echo "BLOCKED: missing API schema" > handoff/impl.md
+'
+if (cd "$REPO9" && MAX_IMPL=5 ./mulatu/task.sh 12-blocked quick >/dev/null 2>&1); then
+  fail "BLOCKED task should exit non-zero"
+fi
+[ "$(cat "$REPO9/mulatu/plan/status/12-blocked")" = "blocked" ] || fail "expected status blocked"
+[ "$(cat "$STATE9/c")" -eq 1 ] || fail "BLOCKED should stop after 1 attempt, got $(cat "$STATE9/c")"
+pass "BLOCKED early-exit"
+
 echo "All orchestrator tests passed!"

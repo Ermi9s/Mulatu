@@ -400,12 +400,26 @@ revert_impl_paths_for_spec() {
   done
 }
 
+check_blocked() {
+  local role="$1"
+  local f="$WT/handoff/$role.md"
+  if [ -f "$f" ] && head -n 1 "$f" 2>/dev/null | grep -qiE '^[[:space:]]*BLOCKED:'; then
+    echo "[$ID] $role reported BLOCKED: $(head -n 1 "$f")"
+    return 0
+  fi
+  return 1
+}
+
 run_impl_attempt() {
   local base="$1"
   local extra="$2"
   local model_override="${3:-$WORKER_MODEL}"
   ATTEMPTS=$((ATTEMPTS + 1))
   run impl "$extra" "$model_override" || fail impl-agent
+  if check_blocked impl; then
+    status blocked
+    exit 1
+  fi
   enforce_role impl "$base" || fail "role-violation:impl"
   run_test_suite
 }
@@ -418,10 +432,18 @@ spec)
   prep
   BASE="$(git -C "$WT" merge-base "$FEATURE_BRANCH" HEAD)"
   run spec || fail spec-agent
+  if check_blocked spec; then
+    status blocked
+    exit 1
+  fi
   if ! enforce_role spec "$BASE"; then
     echo "[$ID] spec touched implementation files; reverting IMPL_PATHS and retrying once"
     revert_impl_paths_for_spec "$BASE"
     run spec "RETRY: Your previous attempt modified implementation files. ONLY edit test/spec files." || fail spec-agent
+    if check_blocked spec; then
+      status blocked
+      exit 1
+    fi
     enforce_role spec "$BASE" || fail "role-violation:spec"
   fi
   snapshot_tests
@@ -445,7 +467,7 @@ build)
     green=0
     for i in $(seq 1 "$MAX_IMPL"); do
       echo "[$ID] impl (fast/no-qa) attempt $i/$MAX_IMPL"
-      if run_impl_attempt "$BASE" "Fast mode: no separate spec or QA phase was run. Write a targeted regression test if needed, implement the fix, and ensure the test suite passes."; then
+      if run_impl_attempt "$BASE" "Fast mode: 1) reproduce the bug with a test if needed, 2) identify the root cause, 3) implement the fix and verify all tests pass."; then
         green=1; break
       fi
     done
@@ -462,6 +484,7 @@ build)
     exit 0
   fi
 
+  QA_DIFF_BASE="$BASE"
   for round in $(seq 1 "$MAX_QA"); do
     green=0
     for i in $(seq 1 "$MAX_IMPL"); do
@@ -481,14 +504,19 @@ build)
 
     echo "[$ID] qa round $round"
     QA_BASE="$(git -C "$WT" rev-parse HEAD)"
-    git -C "$WT" diff "$BASE" HEAD > "$WT/handoff/diff.patch" 2>/dev/null || true
-    run qa "Review handoff/diff.patch against .ctx/task.md." || fail qa-agent
+    git -C "$WT" diff "$QA_DIFF_BASE" HEAD > "$WT/handoff/diff.patch" 2>/dev/null || true
+    if [ "$round" -eq 1 ]; then
+      run qa "Review handoff/diff.patch against .ctx/task.md." || fail qa-agent
+    else
+      run qa "Scoped re-review (round $round): handoff/diff.patch contains ONLY the fixes since round $((round - 1)). Verify each finding in handoff/qa.md is addressed without new regressions." || fail qa-agent
+    fi
     enforce_role qa "$QA_BASE" || fail "role-violation:qa"
     if head -n 3 "$WT/handoff/qa.md" 2>/dev/null | grep -qiE '^[[:space:]]*APPROVED\b'; then
       mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"
       status approved
       exit 0
     fi
+    QA_DIFF_BASE="$QA_BASE"
   done
   fail qa
   ;;
