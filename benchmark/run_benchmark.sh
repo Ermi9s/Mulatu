@@ -103,7 +103,7 @@ class TestPaginateHeldout(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 EOF
-      echo "apps/|tests/|PYTHONPATH=. python3 -m unittest $heldout/test_heldout_paginate.py"
+      echo "apps/|tests/|PYTHONPATH=. python3 $heldout/test_heldout_paginate.py"
       ;;
 
     02-py-ratelimit)
@@ -167,7 +167,7 @@ class TestLimiterHeldout(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 EOF
-      echo "apps/|tests/|PYTHONPATH=. python3 -m unittest $heldout/test_heldout_limiter.py"
+      echo "apps/|tests/|PYTHONPATH=. python3 $heldout/test_heldout_limiter.py"
       ;;
 
     03-go-envparse)
