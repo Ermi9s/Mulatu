@@ -6,7 +6,7 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "Detected worker CLIs:"
+echo "Installed worker CLIs (verify login, subscription, and quota before assigning):"
 found_any=0
 for cli in opencode claude codex gemini; do
   path="$(command -v "$cli" 2>/dev/null || true)"
@@ -35,7 +35,10 @@ if command -v ollama >/dev/null 2>&1; then
 fi
 
 echo ""
-echo "Roster file: $DIR/plan/roster.conf (human assigns tiers once; never auto-assigned):"
+echo "Note: An installed CLI is not guaranteed to be authenticated, subscribed, or within quota."
+echo "Confirm which CLIs and models actually work before writing $DIR/plan/roster.conf."
+echo ""
+echo "Roster file: $DIR/plan/roster.conf (human assigns verified tiers once; never auto-assigned):"
 echo "  TIER_CHEAP=\"<cli>:<model>\""
 echo "  TIER_STANDARD=\"<cli>:<model>\""
 echo "  TIER_STRONG=\"<cli>:<model>\""
