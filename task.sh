@@ -181,7 +181,9 @@ changed_since() {
     git -C "$WT" diff --name-only "$base" HEAD 2>/dev/null || true
     git -C "$WT" diff --name-only 2>/dev/null || true
     git -C "$WT" ls-files --others --exclude-standard 2>/dev/null || true
-  } | grep -vE '^(\.ctx/|handoff/)' | sort -u
+  } | grep -vE '^(\.ctx/|handoff/)' \
+    | grep -vE '(^|/)__pycache__/|\.pyc$|\.(pytest|mypy|ruff)_cache/' \
+    | sort -u
 }
 
 # Snapshot checksums of test & spec files so impl cannot tamper with them
@@ -262,11 +264,14 @@ enforce_role() {
 
   case "$role" in
     spec)
+      # Exempt test files & specs (supports Go *_test.go and colocated *.test.* inside IMPL_PATHS)
+      local non_test_files
+      non_test_files="$(echo "$files" | grep -vE '(^|/)(specs|tests?)/|(\.test\.|\.spec\.|_test\.go$|test_[^/]*\.py$)' || true)"
       local prefix
       for prefix in $IMPL_PATHS; do
-        if echo "$files" | grep -qE "(^|/)${prefix}"; then
+        if echo "$non_test_files" | grep -qE "(^|/)${prefix}"; then
           echo "[$ID] ROLE VIOLATION: spec touched implementation path ($prefix):"
-          echo "$files" | grep -E "(^|/)${prefix}"
+          echo "$non_test_files" | grep -E "(^|/)${prefix}"
           return 1
         fi
       done
