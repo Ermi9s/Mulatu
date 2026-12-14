@@ -1,5 +1,7 @@
 # Mulatu
 
+[![CI](https://github.com/Ermi9s/Mulatu/actions/workflows/ci.yml/badge.svg)](https://github.com/Ermi9s/Mulatu/actions/workflows/ci.yml)
+
 **Many agents. One composition.**
 
 Mulatu is a lightweight, tool-agnostic git-worktree orchestrator built to make lower-capability, smaller, and local coding models reliable on real codebases.
@@ -24,9 +26,9 @@ Mulatu is named in homage to **Mulatu Astatke**, the Ethiopian musician widely r
 Lower-capability models (fast/cheap API tiers, quantized local models, or smaller open-weights models) struggle with open-ended, multi-file ambiguity, **but perform remarkably well when constrained**:
 
 1. **Tiny, explicit scopes**: Each worker sees only one task file (`.ctx/task.md`), the shared plan (`.ctx/PLAN.md`), and notes from prior tasks (`.ctx/log/`).
-2. **Code-enforced role separation & anti-cheating**:
-   - `spec` writes acceptance criteria and failing tests (`specs/`, tests) — `task.sh` **fails the run** if `spec` touches `src/` or if its tests already pass before implementation (`REQUIRE_RED_SPEC=1`).
-   - `impl` writes implementation code (`src/`) until the test suite passes — `task.sh` snapshots test checksums after `spec` and **rejects** any `impl` diff that modifies tests or adds `.only`/`.skip`/`xfail`.
+2. **Role guardrails & anti-cheating checks**:
+   - `spec` writes acceptance criteria and failing tests (`TEST_PATHS`) — `task.sh` **fails the run** if `spec` touches `IMPL_PATHS` (default `src/`) or if its tests already pass before implementation (`REQUIRE_RED_SPEC=1`).
+   - `impl` writes implementation code until the test suite passes — `task.sh` snapshots test checksums after `spec` and **rejects** any `impl` diff that modifies checksummed tests or adds `.only`/`.skip`/`xfail`. *(Note: these are guardrails, not an OS sandbox—newly created helper/config files like `conftest.py` are not pre-checksummed.)*
    - `qa` adversarially reviews `git diff` against the spec (`APPROVED` / `REJECTED`) — `task.sh` **rejects** any `qa` diff outside `handoff/` and `tests/qa/`.
 3. **Bounded self-healing + optional escalation**: If tests fail, the worker retries with a truncated failure tail (`handoff/test-summary.txt`, keeping context small). If `MAX_IMPL` is exhausted, set `ESCALATE_MODEL` to try one final pass with a stronger model before failing.
 4. **Git worktree isolation**: Every task runs in `../.wt-<repo>/<task-id>` on its own `task/<task-id>` branch. Parallel tasks never stomp on each other, and your main/feature branch stays clean until `./mulatu/finish.sh` merges and re-runs tests.
@@ -96,7 +98,7 @@ git clone <this-repo-url> mulatu
 
 `setup_ide.sh` does three things:
 1. Creates `mulatu/plan/{tasks,status,logs,done,log}/`.
-2. Adds `.ctx/`, `handoff/`, and `mulatu/plan/` to `.git/info/exclude` so runtime state never pollutes commits.
+2. Adds `.ctx/`, `handoff/`, and `mulatu/plan/` to `.git/info/exclude` so runtime state never pollutes commits. (`worktree_setup.sh` also adds `.env` and `.env.*`—excluding `.env.example`/`.sample`/`.template`—to `info/exclude`, which linked worktrees share with the main repo, protecting both from accidental secret commits.)
 3. Appends orchestration instructions to `AGENTS.md` (or pass `--agent-file CLAUDE.md` / `--agent-file .cursorrules`).
 
 ### 2. Configure your test runner (optional)
@@ -121,6 +123,8 @@ WORKER_CLI=opencode WORKER_MODEL=ollama/qwen2.5-coder:14b ./mulatu/task.sh 01-fi
 # Use ANY custom CLI or script (reads $PROMPT or $PROMPT_FILE from cwd=worktree)
 WORKER_CMD='my-local-agent --prompt-file "$PROMPT_FILE"' ./mulatu/task.sh 01-fix quick
 ```
+
+> **Security warning:** Built-in worker adapters run non-interactively with auto-approval flags (`opencode run --auto`, `claude --dangerously-skip-permissions`, `gemini --yolo`). Only run Mulatu on repositories and tasks you trust.
 
 ---
 
@@ -182,6 +186,8 @@ The agent will:
 | `SPEED` / `--speed` | `balanced` | `fast`, `balanced`, or `thorough` preset |
 | `MAX_IMPL` | `2` / `3` / `5` (by speed) | Max implementation attempts per QA round |
 | `MAX_QA` | `0` / `1` / `2` (by speed) | Max QA review rounds (`0` skips QA agent) |
+| `IMPL_PATHS` | `src/` | Space-separated implementation path prefixes blocked during `spec` (e.g. `IMPL_PATHS="apps/ config/"` for Django, `IMPL_PATHS="cmd/ pkg/ internal/"` for Go) |
+| `TEST_PATHS` | `tests/ specs/` | Space-separated test/spec directories checksummed after `spec` (e.g. `TEST_PATHS="apps/ tests/"` for Django) |
 | `WORKER_CLI` / `--worker` | auto-detect | `opencode`, `claude`, `codex`, `gemini`, or `custom` |
 | `WORKER_MODEL` / `--model` | CLI default | Model identifier passed to the worker CLI |
 | `ESCALATE_MODEL` | unset | Stronger model used for 1 final `impl` attempt if `MAX_IMPL` is exhausted |

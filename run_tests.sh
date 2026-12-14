@@ -43,6 +43,11 @@ if [ -f "$ROOT/Makefile" ] && grep -qE '^test:' "$ROOT/Makefile"; then
   cd "$ROOT" && exec make test
 fi
 
+# 4. Self-test fallback when running inside the Mulatu repo itself
+if [ -x "$ROOT/tests/test_orchestrator.sh" ]; then
+  cd "$ROOT" && exec "$ROOT/tests/test_orchestrator.sh"
+fi
+
 echo "No test runner detected in $ROOT." >&2
 echo "Create an executable $ROOT/run_tests.sh or set TEST_CMD='your test command'." >&2
 exit 1

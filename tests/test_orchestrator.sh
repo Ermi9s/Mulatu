@@ -52,7 +52,7 @@ EOF
 
 # 2. Test setup.sh & setup_ide.sh
 REPO1="$(setup_target_repo repo1)"
-(cd "$REPO1" && ./mulatu/setup.sh >/dev/null && ./mulatu/setup_ide.sh >/dev/null)
+(cd "$REPO1" && ./mulatu/setup.sh >/dev/null && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 [ -f "$REPO1/AGENTS.md" ] || fail "AGENTS.md not created"
 grep -q "mulatu/ORCHESTRATION.md" "$REPO1/AGENTS.md" || fail "AGENTS.md missing pointer"
 grep -q "mulatu/plan/" "$REPO1/.git/info/exclude" || fail "git exclude missing mulatu/plan/"
@@ -98,7 +98,7 @@ pass "fast mode (quick) + worktree_setup + finish.sh"
 
 # 4. Test balanced mode (spec -> build with 1 QA round)
 REPO2="$(setup_target_repo repo2)"
-(cd "$REPO2" && ./mulatu/setup_ide.sh >/dev/null)
+(cd "$REPO2" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO2/mulatu/plan/tasks/02-balanced.md" <<'EOF'
 # Task: Fix add() in balanced mode
 EOF
@@ -133,7 +133,7 @@ pass "balanced mode (spec -> impl -> qa -> finish)"
 
 # 5. Test thorough mode with impl retry + QA rejection then approval
 REPO3="$(setup_target_repo repo3)"
-(cd "$REPO3" && ./mulatu/setup_ide.sh >/dev/null)
+(cd "$REPO3" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO3/mulatu/plan/tasks/03-thorough.md" <<'EOF'
 # Task: Fix add() with retry and QA rejection
 EOF
@@ -166,7 +166,7 @@ elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
   if [ "$qacount" -eq 1 ]; then
     printf "REJECTED\n1. Please do round 2.\n" > handoff/qa.md
   else
-    printf "APPROVED\nVerified.\n" > handoff/qa.md
+    printf "Review summary:\n  approved\nVerified.\n" > handoff/qa.md
   fi
 fi
 '
@@ -186,7 +186,7 @@ pass "status.sh compact summaries"
 
 # 7. Test role enforcement (spec touching src/, impl modifying tests, impl adding .skip, qa touching src/)
 REPO4="$(setup_target_repo repo4)"
-(cd "$REPO4" && ./mulatu/setup_ide.sh >/dev/null)
+(cd "$REPO4" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO4/mulatu/plan/tasks/04-spec-cheat.md" <<'EOF'
 # Task: Spec violation test
 EOF
@@ -253,7 +253,7 @@ pass "role enforcement and anti-cheating guards"
 
 # 8. Test ESCALATE_MODEL recovery
 REPO5="$(setup_target_repo repo5)"
-(cd "$REPO5" && ./mulatu/setup_ide.sh >/dev/null)
+(cd "$REPO5" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
 cat > "$REPO5/mulatu/plan/tasks/08-escalate.md" <<'EOF'
 # Task: Escalation test
 EOF
@@ -272,5 +272,47 @@ fi
 (cd "$REPO5" && MAX_IMPL=1 ESCALATE_MODEL=strong-model ./mulatu/task.sh 08-escalate quick)
 [ "$(cat "$REPO5/mulatu/plan/status/08-escalate")" = "approved" ] || fail "ESCALATE_MODEL did not recover task"
 pass "ESCALATE_MODEL recovery"
+
+# 9. Test .env exclusion (host repo with NO .gitignore and a real .env)
+REPO6="$(setup_target_repo repo6)"
+(cd "$REPO6" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+cat > "$REPO6/mulatu/plan/tasks/09-env-check.md" <<'EOF'
+# Task: Verify .env is never committed
+EOF
+export WORKER_CMD='
+cat > src/math.sh <<EOS
+#!/usr/bin/env bash
+add() { echo \$(( \$1 + \$2 )); }
+EOS
+chmod +x src/math.sh
+'
+(cd "$REPO6" && ./mulatu/task.sh 09-env-check quick)
+[ "$(cat "$REPO6/mulatu/plan/status/09-env-check")" = "approved" ] || fail "09-env-check failed"
+if git -C "$REPO6" show --stat "task/09-env-check" | grep -q '\.env'; then
+  fail ".env was committed to task branch!"
+fi
+
+# Verify finish.sh refuses a dirty tree
+echo "dirty" > "$REPO6/untracked_dirty.txt"
+if (cd "$REPO6" && ./mulatu/finish.sh 09-env-check >/dev/null 2>&1); then
+  fail "finish.sh should refuse dirty tree"
+fi
+rm -f "$REPO6/untracked_dirty.txt"
+(cd "$REPO6" && ./mulatu/finish.sh 09-env-check >/dev/null)
+pass ".env exclusion + finish.sh dirty-tree check"
+
+# 10. Test configurable IMPL_PATHS (e.g. Django apps/)
+REPO7="$(setup_target_repo repo7)"
+(cd "$REPO7" && ./mulatu/setup_ide.sh >/dev/null && git add AGENTS.md && git commit -qm "add AGENTS.md")
+mkdir -p "$REPO7/apps"
+cat > "$REPO7/mulatu/plan/tasks/10-django-paths.md" <<'EOF'
+# Task: Custom IMPL_PATHS check
+EOF
+export WORKER_CMD='mkdir -p apps && echo "x=1" > apps/views.py'
+if (cd "$REPO7" && IMPL_PATHS="apps/ config/" ./mulatu/task.sh 10-django-paths spec >/dev/null 2>&1); then
+  fail "spec touching IMPL_PATHS=apps/ should fail"
+fi
+[ "$(cat "$REPO7/mulatu/plan/status/10-django-paths")" = "failed:role-violation:spec" ] || fail "expected failed:role-violation:spec for IMPL_PATHS"
+pass "configurable IMPL_PATHS"
 
 echo "All orchestrator tests passed!"

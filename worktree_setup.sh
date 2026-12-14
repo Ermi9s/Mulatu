@@ -31,6 +31,7 @@ for dep in node_modules .venv venv; do
 done
 
 # Copy local environment files if missing in the worktree
+copied_env=0
 for envfile in "$SRC_ROOT"/.env* "$SRC_ROOT"/*/.env*; do
   [ -f "$envfile" ] || continue
   rel="${envfile#$SRC_ROOT/}"
@@ -40,7 +41,19 @@ for envfile in "$SRC_ROOT"/.env* "$SRC_ROOT"/*/.env*; do
   if [ ! -f "$rel" ]; then
     mkdir -p "$(dirname "$rel")"
     cp "$envfile" "$rel" 2>/dev/null || true
+    copied_env=1
   fi
 done
+
+# Never let copied env files be staged, even if the host repo does not gitignore them.
+# Note: linked worktrees share info/exclude with the main repo, protecting both.
+exclude_file="$(git rev-parse --git-path info/exclude 2>/dev/null || true)"
+if [ -n "$exclude_file" ] && [ "$copied_env" -eq 1 -o -d "$(dirname "$exclude_file")" ]; then
+  mkdir -p "$(dirname "$exclude_file")"
+  touch "$exclude_file"
+  for pattern in '.env' '.env.*' '!.env.example' '!.env.sample' '!.env.template'; do
+    grep -qxF "$pattern" "$exclude_file" 2>/dev/null || echo "$pattern" >> "$exclude_file"
+  done
+fi
 
 true

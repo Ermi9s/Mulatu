@@ -9,8 +9,9 @@
 #   thorough - Complex/critical work or weak models: full rigor (MAX_IMPL=5, MAX_QA=2).
 #
 # Env overrides:
-#   SPEED, MAX_IMPL, MAX_QA, WORKER_CLI, WORKER_BIN, WORKER_MODEL, ESCALATE_MODEL,
-#   WORKER_CMD, WORKER_TIMEOUT (default 600s, 0=none), REQUIRE_RED_SPEC (default 1),
+#   SPEED, MAX_IMPL, MAX_QA, IMPL_PATHS (default "src/"), TEST_PATHS (default "tests/ specs/"),
+#   WORKER_CLI, WORKER_BIN, WORKER_MODEL, ESCALATE_MODEL, WORKER_CMD,
+#   WORKER_TIMEOUT (default 600s, 0=none), REQUIRE_RED_SPEC (default 1),
 #   TEST_OUTPUT_LINES (default 80), FEATURE_BRANCH
 set -uo pipefail
 
@@ -37,6 +38,8 @@ WORKER_CMD="${WORKER_CMD:-}"
 WORKER_TIMEOUT="${WORKER_TIMEOUT:-600}"
 REQUIRE_RED_SPEC="${REQUIRE_RED_SPEC:-1}"
 TEST_OUTPUT_LINES="${TEST_OUTPUT_LINES:-80}"
+IMPL_PATHS="${IMPL_PATHS:-src/}"
+TEST_PATHS="${TEST_PATHS:-tests/ specs/}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -112,6 +115,15 @@ if [ "$WORKER_CLI" != "custom" ]; then
 fi
 
 mkdir -p "$PLAN_DIR/status" "$PLAN_DIR/logs"
+
+# Atomic per-task lock so two runs of the same task cannot collide in one worktree
+LOCK_DIR="$PLAN_DIR/status/$ID.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  echo "Task $ID is already running (lock exists at $LOCK_DIR)." >&2
+  exit 1
+fi
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+
 LOG="$PLAN_DIR/logs/$ID.log"
 exec >>"$LOG" 2>&1
 
@@ -178,16 +190,41 @@ snapshot_tests() {
   : > "$out"
   (
     cd "$WT"
-    find . -maxdepth 6 \
-      \( -path './.git' -o -path './.ctx' -o -path './handoff' -o -path './node_modules' -o -path './.venv' -o -path "./$(basename "$DIR")" \) -prune \
-      -o -type f \( \
-        -path './specs/*' -o -path './tests/*' -o -path './test/*' \
-        -o -name '*.test.*' -o -name '*.spec.*' -o -name 'test_*.py' -o -name '*_test.go' \
-        -o -name 'run_tests.sh' \
-      \) -print | sort | while read -r f; do
-        sha256sum "$f"
+    {
+      # Configured TEST_PATHS prefixes
+      for tp in $TEST_PATHS; do
+        tp="${tp#./}"
+        tp="${tp%/}"
+        [ -d "$tp" ] && find "./$tp" -type f
       done
+      # Common test file patterns anywhere in the repo
+      find . -maxdepth 6 \
+        \( -path './.git' -o -path './.ctx' -o -path './handoff' -o -path './node_modules' -o -path './.venv' -o -path "./$(basename "$DIR")" \) -prune \
+        -o -type f \( \
+          -name '*.test.*' -o -name '*.spec.*' -o -name 'test_*.py' -o -name '*_test.go' \
+          -o -name 'run_tests.sh' \
+        \) -print
+    } | sort -u | while read -r f; do
+      [ -f "$f" ] && sha256sum "$f"
+    done
   ) > "$out"
+}
+
+safe_commit() {
+  local msg="$1"
+  (
+    cd "$WT"
+    git add -A
+    local staged_env
+    staged_env="$(git diff --cached --name-only | grep -E '(^|/)\.env(\..+)?$' | grep -vE '\.env\.(example|sample|template)$' || true)"
+    if [ -n "$staged_env" ]; then
+      echo "[$ID] ERROR: Refusing to commit staged .env file(s):" >&2
+      echo "$staged_env" >&2
+      git reset -q HEAD -- . >/dev/null 2>&1 || true
+      return 1
+    fi
+    git commit -qm "$msg" || true
+  )
 }
 
 verify_test_checksums() {
@@ -225,11 +262,14 @@ enforce_role() {
 
   case "$role" in
     spec)
-      if echo "$files" | grep -qE '(^|/)src/'; then
-        echo "[$ID] ROLE VIOLATION: spec touched src/:"
-        echo "$files" | grep -E '(^|/)src/'
-        return 1
-      fi
+      local prefix
+      for prefix in $IMPL_PATHS; do
+        if echo "$files" | grep -qE "(^|/)${prefix}"; then
+          echo "[$ID] ROLE VIOLATION: spec touched implementation path ($prefix):"
+          echo "$files" | grep -E "(^|/)${prefix}"
+          return 1
+        fi
+      done
       ;;
     impl)
       if [ -f "$WT/.ctx/test-checksums.sha256" ] && ! verify_test_checksums; then
@@ -350,7 +390,7 @@ spec)
       fail "spec-not-red"
     fi
   fi
-  (cd "$WT" && git add -A && git commit -qm "$ID: spec + tests") || true
+  safe_commit "$ID: spec + tests" || fail env-staged
   status spec_done
   ;;
 
@@ -375,7 +415,7 @@ build)
       fi
     fi
     [ "$green" -eq 1 ] || fail tests
-    (cd "$WT" && git add -A && git commit -qm "$ID: implementation (fast)") || true
+    safe_commit "$ID: implementation (fast)" || fail env-staged
     mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"
     status approved
     exit 0
@@ -396,13 +436,13 @@ build)
       fi
     fi
     [ "$green" -eq 1 ] || fail tests
-    (cd "$WT" && git add -A && git commit -qm "$ID: implementation (round $round)") || true
+    safe_commit "$ID: implementation (round $round)" || fail env-staged
 
     echo "[$ID] qa round $round"
     QA_BASE="$(git -C "$WT" rev-parse HEAD)"
-    run qa "Review everything this task changed with: git diff $BASE HEAD (this replaces the diff command in your instructions). Focus on src/." || fail qa-agent
+    run qa "Review everything this task changed with: git diff $BASE HEAD (this replaces the diff command in your instructions)." || fail qa-agent
     enforce_role qa "$QA_BASE" || fail "role-violation:qa"
-    if head -1 "$WT/handoff/qa.md" 2>/dev/null | grep -qx "APPROVED"; then
+    if head -n 3 "$WT/handoff/qa.md" 2>/dev/null | grep -qiE '^[[:space:]]*APPROVED\b'; then
       mkdir -p "$PLAN_DIR/log/$ID" && cp -r "$WT/handoff/." "$PLAN_DIR/log/$ID/"
       status approved
       exit 0
