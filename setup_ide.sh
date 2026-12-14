@@ -2,7 +2,7 @@
 # setup_ide.sh: Initialize the orchestrator inside a target git repository.
 # Connects your IDE / primary coding agent (as Orchestrator) to worker CLIs via task.sh.
 #
-# Usage: ./orchestrator/setup_ide.sh [--agent-file AGENTS.md|CLAUDE.md|.cursorrules]
+# Usage: ./mulatu/setup_ide.sh [--agent-file AGENTS.md|CLAUDE.md|.cursorrules]
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,10 +24,11 @@ done
 mkdir -p "$DIR/plan/tasks" "$DIR/plan/status" "$DIR/plan/logs" "$DIR/plan/done" "$DIR/plan/log"
 
 # Keep worker scratch files and runtime state out of commits
+DIR_REL="${DIR#$ROOT/}"
 EXCLUDE="$(git -C "$ROOT" rev-parse --git-path info/exclude 2>/dev/null || true)"
 if [ -n "$EXCLUDE" ]; then
   mkdir -p "$(dirname "$EXCLUDE")"; touch "$EXCLUDE"
-  for p in .ctx/ handoff/ orchestrator/plan/; do
+  for p in .ctx/ handoff/ "$DIR_REL/plan/"; do
     grep -qx "$p" "$EXCLUDE" || echo "$p" >> "$EXCLUDE"
   done
 fi
@@ -37,16 +38,16 @@ chmod +x "$DIR/task.sh" "$DIR/finish.sh" "$DIR/status.sh" "$DIR/worktree_setup.s
 # ------------------------------------------------------------------ Agent instructions pointer
 TARGET_AGENT_FILE="$ROOT/$AGENT_FILE"
 touch "$TARGET_AGENT_FILE"
-if ! grep -q "orchestrator/ORCHESTRATION.md" "$TARGET_AGENT_FILE"; then
-cat >> "$TARGET_AGENT_FILE" <<'AG_EOF'
+if ! grep -q "$DIR_REL/ORCHESTRATION.md" "$TARGET_AGENT_FILE"; then
+cat >> "$TARGET_AGENT_FILE" <<AG_EOF
 
-## Feature & Bugfix Orchestration
-When asked to build a feature or fix a bug using the orchestrator, do not implement it
-directly in the main branch. Read `orchestrator/ORCHESTRATION.md` and follow it: you plan,
-let the user choose a speed preset (`fast`, `balanced`, or `thorough`), dispatch isolated
-workers through `./orchestrator/task.sh`, and merge approved work via `./orchestrator/finish.sh`.
+## Feature & Bugfix Orchestration (Mulatu)
+When asked to build a feature or fix a bug using Mulatu, do not implement it
+directly in the main branch. Read \`$DIR_REL/ORCHESTRATION.md\` and follow it: you plan,
+let the user choose a speed preset (\`fast\`, \`balanced\`, or \`thorough\`), dispatch isolated
+workers through \`./$DIR_REL/task.sh\`, and merge approved work via \`./$DIR_REL/finish.sh\`.
 AG_EOF
 fi
 
 echo "Initialized Mulatu in $ROOT (instructions added to $AGENT_FILE)."
-echo "Next: ask your IDE/chat agent to build a feature or fix a bug using orchestrator/ORCHESTRATION.md."
+echo "Next: ask your IDE/chat agent to build a feature or fix a bug using $DIR_REL/ORCHESTRATION.md."

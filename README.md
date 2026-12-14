@@ -29,7 +29,7 @@ Lower-capability models (fast/cheap API tiers, quantized local models, or smalle
    - `impl` writes implementation code (`src/`) until the test suite passes — `task.sh` snapshots test checksums after `spec` and **rejects** any `impl` diff that modifies tests or adds `.only`/`.skip`/`xfail`.
    - `qa` adversarially reviews `git diff` against the spec (`APPROVED` / `REJECTED`) — `task.sh` **rejects** any `qa` diff outside `handoff/` and `tests/qa/`.
 3. **Bounded self-healing + optional escalation**: If tests fail, the worker retries with a truncated failure tail (`handoff/test-summary.txt`, keeping context small). If `MAX_IMPL` is exhausted, set `ESCALATE_MODEL` to try one final pass with a stronger model before failing.
-4. **Git worktree isolation**: Every task runs in `../.wt-<repo>/<task-id>` on its own `task/<task-id>` branch. Parallel tasks never stomp on each other, and your main/feature branch stays clean until `./orchestrator/finish.sh` merges and re-runs tests.
+4. **Git worktree isolation**: Every task runs in `../.wt-<repo>/<task-id>` on its own `task/<task-id>` branch. Parallel tasks never stomp on each other, and your main/feature branch stays clean until `./mulatu/finish.sh` merges and re-runs tests.
 
 ---
 
@@ -39,13 +39,13 @@ Full TDD + Spec Checkpoint + multi-round QA is great for complex features, **but
 
 | Preset | Best For | Spec Phase | Spec Checkpoint | `MAX_IMPL` | `MAX_QA` | Command |
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
-| **`fast`** | Bugfixes, small tweaks, low-risk edits | Skipped | Skipped | 2 | 0 (tests only) | `./orchestrator/task.sh <id> quick` |
-| **`balanced`** *(default)* | Standard features & enhancements | Yes | Quick check | 3 | 1 | `./orchestrator/task.sh <id> spec` -> `build` |
-| **`thorough`** | Complex features, critical paths, very weak models | Yes | Manual approval | 5 | 2 | `./orchestrator/task.sh <id> spec --speed thorough` |
+| **`fast`** | Bugfixes, small tweaks, low-risk edits | Skipped | Skipped | 2 | 0 (tests only) | `./mulatu/task.sh <id> quick` |
+| **`balanced`** *(default)* | Standard features & enhancements | Yes | Quick check | 3 | 1 | `./mulatu/task.sh <id> spec` -> `build` |
+| **`thorough`** | Complex features, critical paths, very weak models | Yes | Manual approval | 5 | 2 | `./mulatu/task.sh <id> spec --speed thorough` |
 
 You can also override individual limits at any time:
 ```bash
-MAX_IMPL=4 MAX_QA=1 ./orchestrator/task.sh 01-fix-auth build
+MAX_IMPL=4 MAX_QA=1 ./mulatu/task.sh 01-fix-auth build
 ```
 
 ---
@@ -76,7 +76,7 @@ MAX_IMPL=4 MAX_QA=1 ./orchestrator/task.sh 01-fix-auth build
                                      status: approved ◄──────────┘
                                               │
                                               ▼
-                               ./orchestrator/finish.sh <id>
+                               ./mulatu/finish.sh <id>
                        (merge to branch + re-run tests + cleanup worktree)
 ```
 
@@ -85,22 +85,22 @@ MAX_IMPL=4 MAX_QA=1 ./orchestrator/task.sh 01-fix-auth build
 ## Quick Start
 
 ### 1. Add to your project
-Clone or copy this repository into an `orchestrator/` folder at the root of your git project:
+Clone or copy this repository into an `mulatu/` folder at the root of your git project:
 
 ```bash
 cd /path/to/your-project
-git clone <this-repo-url> orchestrator
-./orchestrator/setup.sh
-./orchestrator/setup_ide.sh
+git clone <this-repo-url> mulatu
+./mulatu/setup.sh
+./mulatu/setup_ide.sh
 ```
 
 `setup_ide.sh` does three things:
-1. Creates `orchestrator/plan/{tasks,status,logs,done,log}/`.
-2. Adds `.ctx/`, `handoff/`, and `orchestrator/plan/` to `.git/info/exclude` so runtime state never pollutes commits.
+1. Creates `mulatu/plan/{tasks,status,logs,done,log}/`.
+2. Adds `.ctx/`, `handoff/`, and `mulatu/plan/` to `.git/info/exclude` so runtime state never pollutes commits.
 3. Appends orchestration instructions to `AGENTS.md` (or pass `--agent-file CLAUDE.md` / `--agent-file .cursorrules`).
 
 ### 2. Configure your test runner (optional)
-`orchestrator/run_tests.sh` automatically detects `package.json` (`npm test`), `pyproject.toml`/`pytest.ini` (`pytest`), `go.mod` (`go test`), `Cargo.toml` (`cargo test`), and `Makefile` (`make test`).
+`mulatu/run_tests.sh` automatically detects `package.json` (`npm test`), `pyproject.toml`/`pytest.ini` (`pytest`), `go.mod` (`go test`), `Cargo.toml` (`cargo test`), and `Makefile` (`make test`).
 
 If your project uses a custom test command, either:
 - Add an executable `./run_tests.sh` at your repository root, **or**
@@ -111,15 +111,15 @@ By default, `task.sh` auto-detects `opencode`, `claude`, `codex`, or `gemini` on
 
 ```bash
 # Use OpenCode with a specific smaller/local model
-WORKER_CLI=opencode WORKER_MODEL=ollama/qwen2.5-coder:14b ./orchestrator/task.sh 01-fix quick
+WORKER_CLI=opencode WORKER_MODEL=ollama/qwen2.5-coder:14b ./mulatu/task.sh 01-fix quick
 
 # Use Claude Code, Codex, or Gemini CLI
-./orchestrator/task.sh 01-fix build --worker claude --model claude-haiku-4-5
-./orchestrator/task.sh 01-fix build --worker codex
-./orchestrator/task.sh 01-fix build --worker gemini
+./mulatu/task.sh 01-fix build --worker claude --model claude-haiku-4-5
+./mulatu/task.sh 01-fix build --worker codex
+./mulatu/task.sh 01-fix build --worker gemini
 
 # Use ANY custom CLI or script (reads $PROMPT or $PROMPT_FILE from cwd=worktree)
-WORKER_CMD='my-local-agent --prompt-file "$PROMPT_FILE"' ./orchestrator/task.sh 01-fix quick
+WORKER_CMD='my-local-agent --prompt-file "$PROMPT_FILE"' ./mulatu/task.sh 01-fix quick
 ```
 
 ---
@@ -128,23 +128,23 @@ WORKER_CMD='my-local-agent --prompt-file "$PROMPT_FILE"' ./orchestrator/task.sh 
 
 ### Option A: Using an AI IDE / Chat Agent as Orchestrator
 Simply tell your agent (in Cursor, Antigravity, Claude Code, Windsurf, etc.):
-> *"Read `orchestrator/ORCHESTRATION.md` and fix the bug in `src/auth.py` using `fast` mode."*  
+> *"Read `mulatu/ORCHESTRATION.md` and fix the bug in `src/auth.py` using `fast` mode."*  
 or  
-> *"Read `orchestrator/ORCHESTRATION.md` and build the feature described in `features/billing.md`."*
+> *"Read `mulatu/ORCHESTRATION.md` and build the feature described in `features/billing.md`."*
 
 The agent will:
 1. Ask/confirm your speed preset (`fast`, `balanced`, or `thorough`).
-2. Write `orchestrator/plan/PLAN.md` and task files in `orchestrator/plan/tasks/NN-slug.md`.
-3. Dispatch workers in the background via `./orchestrator/task.sh`.
-4. Poll `orchestrator/plan/status/<id>` and handle checkpoints.
-5. Merge completed tasks one by one with `./orchestrator/finish.sh <id>`.
+2. Write `mulatu/plan/PLAN.md` and task files in `mulatu/plan/tasks/NN-slug.md`.
+3. Dispatch workers in the background via `./mulatu/task.sh`.
+4. Poll `mulatu/plan/status/<id>` and handle checkpoints.
+5. Merge completed tasks one by one with `./mulatu/finish.sh <id>`.
 
 ### Option B: Running Manually from the Terminal
 
 1. **Create a branch and a task file**:
    ```bash
    git checkout -b fix/login-redirect
-   cat > orchestrator/plan/tasks/01-fix-redirect.md <<'EOF'
+   cat > mulatu/plan/tasks/01-fix-redirect.md <<'EOF'
    # Task: Fix login redirect on expired session
    ## Goal
    Redirect users to /login when /api/me returns 401 instead of throwing an unhandled error.
@@ -158,19 +158,19 @@ The agent will:
 
 2. **Run in `fast` mode (for a bugfix)**:
    ```bash
-   ./orchestrator/task.sh 01-fix-redirect quick
+   ./mulatu/task.sh 01-fix-redirect quick
    ```
    *Or* run in `balanced` / `thorough` mode (for a feature):
    ```bash
-   ./orchestrator/task.sh 01-fix-redirect spec --speed thorough
+   ./mulatu/task.sh 01-fix-redirect spec --speed thorough
    # Inspect worktree specs & handoff/spec.md, then build:
-   ./orchestrator/task.sh 01-fix-redirect build --speed thorough
+   ./mulatu/task.sh 01-fix-redirect build --speed thorough
    ```
 
 3. **Merge when approved**:
    ```bash
-   cat orchestrator/plan/status/01-fix-redirect   # should print: approved
-   ./orchestrator/finish.sh 01-fix-redirect
+   cat mulatu/plan/status/01-fix-redirect   # should print: approved
+   ./mulatu/finish.sh 01-fix-redirect
    ```
 
 ---
@@ -198,7 +198,7 @@ The agent will:
 ## Repository Structure
 
 ```
-orchestrator/
+mulatu/
 ├── ORCHESTRATION.md    # Protocol read by the Orchestrator agent
 ├── README.md           # This guide
 ├── LICENSE             # MIT License
@@ -227,8 +227,8 @@ Run the built-in end-to-end test suite (uses a temporary git repository and a mo
 # From inside the orchestrator repo:
 ./tests/test_orchestrator.sh
 
-# Or from a host project where orchestrator/ is embedded:
-./orchestrator/tests/test_orchestrator.sh
+# Or from a host project where mulatu/ is embedded:
+./mulatu/tests/test_orchestrator.sh
 ```
 
 ## License

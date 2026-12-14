@@ -16,7 +16,7 @@ for s in "$ORCH_SRC"/*.sh; do
 done
 pass "shell syntax checks"
 
-# Helper to scaffold a fresh target git repo with orchestrator/ copied in
+# Helper to scaffold a fresh target git repo with mulatu/ copied in
 setup_target_repo() {
   local name="$1"
   local repo="$TMP_BASE/$name"
@@ -42,8 +42,8 @@ source "$(dirname "$0")/src/math.sh"
 EOF
   chmod +x "$repo/run_tests.sh"
 
-  cp -r "$ORCH_SRC" "$repo/orchestrator"
-  rm -rf "$repo/orchestrator/.git" "$repo/orchestrator/tests"
+  cp -r "$ORCH_SRC" "$repo/mulatu"
+  rm -rf "$repo/mulatu/.git" "$repo/mulatu/tests"
 
   git -C "$repo" add .
   git -C "$repo" commit -q -m "initial commit"
@@ -52,14 +52,14 @@ EOF
 
 # 2. Test setup.sh & setup_ide.sh
 REPO1="$(setup_target_repo repo1)"
-(cd "$REPO1" && ./orchestrator/setup.sh >/dev/null && ./orchestrator/setup_ide.sh >/dev/null)
+(cd "$REPO1" && ./mulatu/setup.sh >/dev/null && ./mulatu/setup_ide.sh >/dev/null)
 [ -f "$REPO1/AGENTS.md" ] || fail "AGENTS.md not created"
-grep -q "orchestrator/ORCHESTRATION.md" "$REPO1/AGENTS.md" || fail "AGENTS.md missing pointer"
-grep -q "orchestrator/plan/" "$REPO1/.git/info/exclude" || fail "git exclude missing orchestrator/plan/"
+grep -q "mulatu/ORCHESTRATION.md" "$REPO1/AGENTS.md" || fail "AGENTS.md missing pointer"
+grep -q "mulatu/plan/" "$REPO1/.git/info/exclude" || fail "git exclude missing mulatu/plan/"
 pass "setup.sh and setup_ide.sh"
 
 # 3. Test SPEED=fast ('quick' phase): skips spec and qa, fixes bug, merges via finish.sh
-cat > "$REPO1/orchestrator/plan/tasks/01-fix-add.md" <<'EOF'
+cat > "$REPO1/mulatu/plan/tasks/01-fix-add.md" <<'EOF'
 # Task: Fix add()
 Fix add() in src/math.sh so it adds instead of subtracting.
 EOF
@@ -75,8 +75,8 @@ EOS
 chmod +x src/math.sh
 echo "Fixed add()" > handoff/impl.md
 '
-(cd "$REPO1" && ./orchestrator/task.sh 01-fix-add quick)
-[ "$(cat "$REPO1/orchestrator/plan/status/01-fix-add")" = "approved" ] || fail "fast mode did not reach approved"
+(cd "$REPO1" && ./mulatu/task.sh 01-fix-add quick)
+[ "$(cat "$REPO1/mulatu/plan/status/01-fix-add")" = "approved" ] || fail "fast mode did not reach approved"
 [ "$(wc -l < "$MOCK_LOG")" -eq 1 ] || fail "fast mode should invoke worker once, got $(wc -l < "$MOCK_LOG")"
 
 # Verify worktree_setup.sh symlinked node_modules and copied .env
@@ -85,21 +85,21 @@ WT1="$TMP_BASE/.wt-repo1/01-fix-add"
 [ -f "$WT1/.env" ] || fail "worktree_setup.sh did not copy .env"
 
 # finish.sh on unapproved task should exit 1
-echo "build_running" > "$REPO1/orchestrator/plan/status/fake"
-if (cd "$REPO1" && ./orchestrator/finish.sh fake >/dev/null 2>&1); then
+echo "build_running" > "$REPO1/mulatu/plan/status/fake"
+if (cd "$REPO1" && ./mulatu/finish.sh fake >/dev/null 2>&1); then
   fail "finish.sh should fail on unapproved task"
 fi
 
-(cd "$REPO1" && ./orchestrator/finish.sh 01-fix-add >/dev/null)
-[ -f "$REPO1/orchestrator/plan/done/01-fix-add.md" ] || fail "task not moved to done/"
+(cd "$REPO1" && ./mulatu/finish.sh 01-fix-add >/dev/null)
+[ -f "$REPO1/mulatu/plan/done/01-fix-add.md" ] || fail "task not moved to done/"
 [ ! -d "$WT1" ] || fail "worktree not cleaned up"
 (cd "$REPO1" && ./run_tests.sh) || fail "post-merge tests failed"
 pass "fast mode (quick) + worktree_setup + finish.sh"
 
 # 4. Test balanced mode (spec -> build with 1 QA round)
 REPO2="$(setup_target_repo repo2)"
-(cd "$REPO2" && ./orchestrator/setup_ide.sh >/dev/null)
-cat > "$REPO2/orchestrator/plan/tasks/02-balanced.md" <<'EOF'
+(cd "$REPO2" && ./mulatu/setup_ide.sh >/dev/null)
+cat > "$REPO2/mulatu/plan/tasks/02-balanced.md" <<'EOF'
 # Task: Fix add() in balanced mode
 EOF
 
@@ -122,19 +122,19 @@ elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
   printf "APPROVED\nLooks good.\n" > handoff/qa.md
 fi
 '
-(cd "$REPO2" && ./orchestrator/task.sh 02-balanced spec --speed balanced)
-[ "$(cat "$REPO2/orchestrator/plan/status/02-balanced")" = "spec_done" ] || fail "balanced spec did not reach spec_done"
+(cd "$REPO2" && ./mulatu/task.sh 02-balanced spec --speed balanced)
+[ "$(cat "$REPO2/mulatu/plan/status/02-balanced")" = "spec_done" ] || fail "balanced spec did not reach spec_done"
 
-(cd "$REPO2" && ./orchestrator/task.sh 02-balanced build --speed balanced)
-[ "$(cat "$REPO2/orchestrator/plan/status/02-balanced")" = "approved" ] || fail "balanced build did not reach approved"
+(cd "$REPO2" && ./mulatu/task.sh 02-balanced build --speed balanced)
+[ "$(cat "$REPO2/mulatu/plan/status/02-balanced")" = "approved" ] || fail "balanced build did not reach approved"
 [ "$(tr '\n' ',' < "$MOCK_LOG2")" = "spec,impl,qa," ] || fail "unexpected call sequence: $(cat "$MOCK_LOG2")"
-(cd "$REPO2" && ./orchestrator/finish.sh 02-balanced >/dev/null)
+(cd "$REPO2" && ./mulatu/finish.sh 02-balanced >/dev/null)
 pass "balanced mode (spec -> impl -> qa -> finish)"
 
 # 5. Test thorough mode with impl retry + QA rejection then approval
 REPO3="$(setup_target_repo repo3)"
-(cd "$REPO3" && ./orchestrator/setup_ide.sh >/dev/null)
-cat > "$REPO3/orchestrator/plan/tasks/03-thorough.md" <<'EOF'
+(cd "$REPO3" && ./mulatu/setup_ide.sh >/dev/null)
+cat > "$REPO3/mulatu/plan/tasks/03-thorough.md" <<'EOF'
 # Task: Fix add() with retry and QA rejection
 EOF
 
@@ -170,34 +170,34 @@ elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
   fi
 fi
 '
-(cd "$REPO3" && ./orchestrator/task.sh 03-thorough spec --speed thorough)
-(cd "$REPO3" && ./orchestrator/task.sh 03-thorough build --speed thorough)
-[ "$(cat "$REPO3/orchestrator/plan/status/03-thorough")" = "approved" ] || fail "thorough mode did not recover to approved"
+(cd "$REPO3" && ./mulatu/task.sh 03-thorough spec --speed thorough)
+(cd "$REPO3" && ./mulatu/task.sh 03-thorough build --speed thorough)
+[ "$(cat "$REPO3/mulatu/plan/status/03-thorough")" = "approved" ] || fail "thorough mode did not recover to approved"
 [ "$(cat "$STATE_DIR/impl_count")" -eq 3 ] || fail "expected 3 impl calls (2 in round 1, 1 in round 2), got $(cat "$STATE_DIR/impl_count")"
 [ "$(cat "$STATE_DIR/qa_count")" -eq 2 ] || fail "expected 2 qa calls, got $(cat "$STATE_DIR/qa_count")"
-(cd "$REPO3" && ./orchestrator/finish.sh 03-thorough >/dev/null)
+(cd "$REPO3" && ./mulatu/finish.sh 03-thorough >/dev/null)
 pass "thorough mode (impl retry + QA rejection recovery + finish)"
 
 # 6. Test status.sh summary output
-STATUS_OUT="$(cd "$REPO3" && ./orchestrator/status.sh 03-thorough)"
+STATUS_OUT="$(cd "$REPO3" && ./mulatu/status.sh 03-thorough)"
 echo "$STATUS_OUT" | grep -q "id=03-thorough status=approved" || fail "status.sh missing expected summary: $STATUS_OUT"
-(cd "$REPO3" && ./orchestrator/status.sh | grep -q "id=03-thorough") || fail "status.sh all-tasks output missing task"
+(cd "$REPO3" && ./mulatu/status.sh | grep -q "id=03-thorough") || fail "status.sh all-tasks output missing task"
 pass "status.sh compact summaries"
 
 # 7. Test role enforcement (spec touching src/, impl modifying tests, impl adding .skip, qa touching src/)
 REPO4="$(setup_target_repo repo4)"
-(cd "$REPO4" && ./orchestrator/setup_ide.sh >/dev/null)
-cat > "$REPO4/orchestrator/plan/tasks/04-spec-cheat.md" <<'EOF'
+(cd "$REPO4" && ./mulatu/setup_ide.sh >/dev/null)
+cat > "$REPO4/mulatu/plan/tasks/04-spec-cheat.md" <<'EOF'
 # Task: Spec violation test
 EOF
 export WORKER_CMD='echo "# hacked" >> src/math.sh'
-if (cd "$REPO4" && ./orchestrator/task.sh 04-spec-cheat spec >/dev/null 2>&1); then
+if (cd "$REPO4" && ./mulatu/task.sh 04-spec-cheat spec >/dev/null 2>&1); then
   fail "spec touching src/ should fail"
 fi
-[ "$(cat "$REPO4/orchestrator/plan/status/04-spec-cheat")" = "failed:role-violation:spec" ] || fail "expected failed:role-violation:spec"
+[ "$(cat "$REPO4/mulatu/plan/status/04-spec-cheat")" = "failed:role-violation:spec" ] || fail "expected failed:role-violation:spec"
 
 # Valid spec -> impl tries to modify run_tests.sh (checksum violation)
-cat > "$REPO4/orchestrator/plan/tasks/05-impl-cheat.md" <<'EOF'
+cat > "$REPO4/mulatu/plan/tasks/05-impl-cheat.md" <<'EOF'
 # Task: Impl tampering test
 EOF
 export WORKER_CMD='
@@ -207,27 +207,27 @@ elif grep -q "Role: Implementer" "$PROMPT_FILE"; then
   echo "exit 0" > run_tests.sh
 fi
 '
-(cd "$REPO4" && ./orchestrator/task.sh 05-impl-cheat spec --speed balanced)
-if (cd "$REPO4" && ./orchestrator/task.sh 05-impl-cheat build --speed balanced >/dev/null 2>&1); then
+(cd "$REPO4" && ./mulatu/task.sh 05-impl-cheat spec --speed balanced)
+if (cd "$REPO4" && ./mulatu/task.sh 05-impl-cheat build --speed balanced >/dev/null 2>&1); then
   fail "impl tampering with run_tests.sh should fail"
 fi
-[ "$(cat "$REPO4/orchestrator/plan/status/05-impl-cheat")" = "failed:role-violation:impl" ] || fail "expected failed:role-violation:impl"
+[ "$(cat "$REPO4/mulatu/plan/status/05-impl-cheat")" = "failed:role-violation:impl" ] || fail "expected failed:role-violation:impl"
 
 # Impl adding .skip() in fast mode (test gaming)
-cat > "$REPO4/orchestrator/plan/tasks/06-gaming.md" <<'EOF'
+cat > "$REPO4/mulatu/plan/tasks/06-gaming.md" <<'EOF'
 # Task: Test gaming guard
 EOF
 export WORKER_CMD='
 mkdir -p tests
 echo "it.skip(\"broken\", () => {})" > tests/fake.test.js
 '
-if (cd "$REPO4" && ./orchestrator/task.sh 06-gaming quick >/dev/null 2>&1); then
+if (cd "$REPO4" && ./mulatu/task.sh 06-gaming quick >/dev/null 2>&1); then
   fail "impl adding it.skip() should fail"
 fi
-[ "$(cat "$REPO4/orchestrator/plan/status/06-gaming")" = "failed:role-violation:impl" ] || fail "expected failed:role-violation:impl for .skip"
+[ "$(cat "$REPO4/mulatu/plan/status/06-gaming")" = "failed:role-violation:impl" ] || fail "expected failed:role-violation:impl for .skip"
 
 # QA touching src/ should fail
-cat > "$REPO4/orchestrator/plan/tasks/07-qa-cheat.md" <<'EOF'
+cat > "$REPO4/mulatu/plan/tasks/07-qa-cheat.md" <<'EOF'
 # Task: QA violation test
 EOF
 export WORKER_CMD='
@@ -244,17 +244,17 @@ elif grep -q "Role: Quality Assurance" "$PROMPT_FILE"; then
   echo "APPROVED" > handoff/qa.md
 fi
 '
-(cd "$REPO4" && ./orchestrator/task.sh 07-qa-cheat spec --speed balanced)
-if (cd "$REPO4" && ./orchestrator/task.sh 07-qa-cheat build --speed balanced >/dev/null 2>&1); then
+(cd "$REPO4" && ./mulatu/task.sh 07-qa-cheat spec --speed balanced)
+if (cd "$REPO4" && ./mulatu/task.sh 07-qa-cheat build --speed balanced >/dev/null 2>&1); then
   fail "qa touching src/ should fail"
 fi
-[ "$(cat "$REPO4/orchestrator/plan/status/07-qa-cheat")" = "failed:role-violation:qa" ] || fail "expected failed:role-violation:qa"
+[ "$(cat "$REPO4/mulatu/plan/status/07-qa-cheat")" = "failed:role-violation:qa" ] || fail "expected failed:role-violation:qa"
 pass "role enforcement and anti-cheating guards"
 
 # 8. Test ESCALATE_MODEL recovery
 REPO5="$(setup_target_repo repo5)"
-(cd "$REPO5" && ./orchestrator/setup_ide.sh >/dev/null)
-cat > "$REPO5/orchestrator/plan/tasks/08-escalate.md" <<'EOF'
+(cd "$REPO5" && ./mulatu/setup_ide.sh >/dev/null)
+cat > "$REPO5/mulatu/plan/tasks/08-escalate.md" <<'EOF'
 # Task: Escalation test
 EOF
 export WORKER_CMD='
@@ -269,8 +269,8 @@ else
   echo "weak model failed" > handoff/impl.md
 fi
 '
-(cd "$REPO5" && MAX_IMPL=1 ESCALATE_MODEL=strong-model ./orchestrator/task.sh 08-escalate quick)
-[ "$(cat "$REPO5/orchestrator/plan/status/08-escalate")" = "approved" ] || fail "ESCALATE_MODEL did not recover task"
+(cd "$REPO5" && MAX_IMPL=1 ESCALATE_MODEL=strong-model ./mulatu/task.sh 08-escalate quick)
+[ "$(cat "$REPO5/mulatu/plan/status/08-escalate")" = "approved" ] || fail "ESCALATE_MODEL did not recover task"
 pass "ESCALATE_MODEL recovery"
 
 echo "All orchestrator tests passed!"

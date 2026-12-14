@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./orchestrator/finish.sh <task-id>     (run from the repo root or orchestrator dir)
+# Usage: ./mulatu/finish.sh <task-id>     (run from the repo root or mulatu dir)
 # Merges an approved task branch, runs the full test suite, cleans up.
 # Exit codes: 0 merged, 1 not approved, 2 merge conflict, 3 tests fail after merge.
 set -uo pipefail

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Usage: ./orchestrator/task.sh <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>]
+# Usage: ./mulatu/task.sh <task-id> <spec|build|quick> [--speed fast|balanced|thorough] [--worker <cli>] [--model <model>]
 # Runs one pipeline phase for one task inside its own isolated git worktree.
-# All output goes to orchestrator/plan/logs/<id>.log; progress is in orchestrator/plan/status/<id>.
+# All output goes to mulatu/plan/logs/<id>.log; progress is in mulatu/plan/status/<id>.
 #
 # Speed presets (set via --speed or SPEED env var; default: balanced):
 #   fast     - Bugfixes & small tweaks: skips spec & QA (MAX_IMPL=2, MAX_QA=0). Use with 'quick' or 'build'.
@@ -179,7 +179,7 @@ snapshot_tests() {
   (
     cd "$WT"
     find . -maxdepth 6 \
-      \( -path './.git' -o -path './.ctx' -o -path './handoff' -o -path './node_modules' -o -path './.venv' -o -path './orchestrator' \) -prune \
+      \( -path './.git' -o -path './.ctx' -o -path './handoff' -o -path './node_modules' -o -path './.venv' -o -path "./$(basename "$DIR")" \) -prune \
       -o -type f \( \
         -path './specs/*' -o -path './tests/*' -o -path './test/*' \
         -o -name '*.test.*' -o -name '*.spec.*' -o -name 'test_*.py' -o -name '*_test.go' \

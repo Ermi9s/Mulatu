@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # status.sh: Compact one-line-per-task status overview for Mulatu (saves orchestrator tokens).
-# Usage: ./orchestrator/status.sh [task-id]
+# Usage: ./mulatu/status.sh [task-id]
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

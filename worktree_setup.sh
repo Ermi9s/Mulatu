@@ -4,6 +4,8 @@
 # from the main repository so tests and builds run immediately without reinstalling.
 set -euo pipefail
 
+DIR_NAME="$(basename "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")"
+
 # Determine main repo root from git common dir
 COMMON_GIT_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
 if [ -n "$COMMON_GIT_DIR" ] && [ "$COMMON_GIT_DIR" != ".git" ]; then
@@ -20,7 +22,7 @@ for dep in node_modules .venv venv; do
   for sub in "$SRC_ROOT"/*/; do
     [ -d "$sub" ] || continue
     subname="$(basename "$sub")"
-    [ "$subname" = "orchestrator" ] && continue
+    [ "$subname" = "$DIR_NAME" ] && continue
     if [ -d "$sub/$dep" ] && [ ! -e "$subname/$dep" ]; then
       mkdir -p "$subname"
       ln -s "$sub/$dep" "$subname/$dep"
