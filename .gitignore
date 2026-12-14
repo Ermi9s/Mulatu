@@ -20,3 +20,7 @@ handoff/
 .DS_Store
 *.swp
 *~
+
+# Local live-test sandbox
+sandbox_test/
+.wt-sandbox_test/
