@@ -1,0 +1,22 @@
+# Runtime orchestration state
+plan/PLAN.md
+plan/tasks/*
+!plan/tasks/.gitkeep
+plan/status/*
+!plan/status/.gitkeep
+plan/logs/*
+!plan/logs/.gitkeep
+plan/log/*
+!plan/log/.gitkeep
+plan/done/*
+!plan/done/.gitkeep
+plan/archive/
+
+# Worker scratch directories
+.ctx/
+handoff/
+
+# OS / editor artifacts
+.DS_Store
+*.swp
+*~

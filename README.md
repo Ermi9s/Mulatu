@@ -1,0 +1,217 @@
+# Agent Orchestrator
+
+**A lightweight, tool-agnostic git-worktree orchestrator built to make lower-capability, smaller, and local coding models reliable on real codebases.**
+
+Instead of asking a small or budget model to build an entire feature in one shot—where it is likely to lose context, hallucinate architecture, or break unrelated files—this orchestrator separates **planning & review** from **execution**:
+
+- **The Orchestrator** (any capable IDE agent, chat agent, or human) scans the codebase, breaks work into small vertical slices, runs checkpoints, and merges approved branches.
+- **The Workers** (any coding CLI—OpenCode, Claude Code, Codex, Gemini CLI, or a custom local/Ollama wrapper) execute one scoped task at a time inside an isolated git worktree, bounded by strict role ownership, TDD guardrails, and automated test loops.
+
+---
+
+## Why Use This for Lower-Capability Models?
+
+Lower-capability models (fast/cheap API tiers, quantized local models, or smaller open-weights models) struggle with open-ended, multi-file ambiguity, **but perform remarkably well when constrained**:
+
+1. **Tiny, explicit scopes**: Each worker sees only one task file (`.ctx/task.md`), the shared plan (`.ctx/PLAN.md`), and notes from prior tasks (`.ctx/log/`).
+2. **Strict role separation**:
+   - `spec` writes acceptance criteria and failing tests (`specs/`, tests) — *cannot touch `src/`*.
+   - `impl` writes implementation code (`src/`) until the test suite passes — *cannot delete tests to cheat*.
+   - `qa` adversarially reviews `git diff` against the spec (`APPROVED` / `REJECTED`) — *cannot edit `src/`*.
+3. **Bounded self-healing loops**: If tests fail or QA rejects, the worker retries with `handoff/test-output.txt` and `handoff/qa.md` up to `MAX_IMPL` / `MAX_QA` times before escalating to the orchestrator.
+4. **Git worktree isolation**: Every task runs in `../.wt-<repo>/<task-id>` on its own `task/<task-id>` branch. Parallel tasks never stomp on each other, and your main/feature branch stays clean until `./orchestrator/finish.sh` merges and re-runs tests.
+
+---
+
+## Speed Adjustment (`--speed` / `SPEED`)
+
+Full TDD + Spec Checkpoint + multi-round QA is great for complex features, **but overkill for a 5-line bugfix**. Use the `SPEED` parameter (or `--speed` flag) to trade rigor for turnaround time:
+
+| Preset | Best For | Spec Phase | Spec Checkpoint | `MAX_IMPL` | `MAX_QA` | Command |
+| :--- | :--- | :--- | :--- | :---: | :---: | :--- |
+| **`fast`** | Bugfixes, small tweaks, low-risk edits | Skipped | Skipped | 2 | 0 (tests only) | `./orchestrator/task.sh <id> quick` |
+| **`balanced`** *(default)* | Standard features & enhancements | Yes | Quick check | 3 | 1 | `./orchestrator/task.sh <id> spec` -> `build` |
+| **`thorough`** | Complex features, critical paths, very weak models | Yes | Manual approval | 5 | 2 | `./orchestrator/task.sh <id> spec --speed thorough` |
+
+You can also override individual limits at any time:
+```bash
+MAX_IMPL=4 MAX_QA=1 ./orchestrator/task.sh 01-fix-auth build
+```
+
+---
+
+## Architecture & Flow
+
+```
+  [Orchestrator: IDE Agent / Human]
+         │
+         ├── 1. Plan & choose speed (fast | balanced | thorough)
+         │
+         ▼
+  ┌── SPEED=fast ────────────────────────────────────────────────┐
+  │  task.sh <id> quick  ──► impl (loop) ──► run_tests.sh ──┐    │
+  └─────────────────────────────────────────────────────────┼────┘
+                                                            │
+  ┌── SPEED=balanced / thorough ────────────────────────────┼────┐
+  │  task.sh <id> spec ──► [Checkpoint] ──► task.sh build   │    │
+  │                                           │             │    │
+  │                          ┌────────────────▼──────────┐  │    │
+  │                          │ impl ──► run_tests.sh     │  │    │
+  │                          │   ▲          │ pass       │  │    │
+  │                          │   │          ▼            │  │    │
+  │                          │   └── reject ◄── qa       │  │    │
+  │                          └────────────────┬──────────┘  │    │
+  └───────────────────────────────────────────┼─────────────┘    │
+                                              ▼                  │
+                                     status: approved ◄──────────┘
+                                              │
+                                              ▼
+                               ./orchestrator/finish.sh <id>
+                       (merge to branch + re-run tests + cleanup worktree)
+```
+
+---
+
+## Quick Start
+
+### 1. Add to your project
+Clone or copy this repository into an `orchestrator/` folder at the root of your git project:
+
+```bash
+cd /path/to/your-project
+git clone <this-repo-url> orchestrator
+./orchestrator/setup.sh
+./orchestrator/setup_ide.sh
+```
+
+`setup_ide.sh` does three things:
+1. Creates `orchestrator/plan/{tasks,status,logs,done,log}/`.
+2. Adds `.ctx/`, `handoff/`, and `orchestrator/plan/` to `.git/info/exclude` so runtime state never pollutes commits.
+3. Appends orchestration instructions to `AGENTS.md` (or pass `--agent-file CLAUDE.md` / `--agent-file .cursorrules`).
+
+### 2. Configure your test runner (optional)
+`orchestrator/run_tests.sh` automatically detects `package.json` (`npm test`), `pyproject.toml`/`pytest.ini` (`pytest`), `go.mod` (`go test`), `Cargo.toml` (`cargo test`), and `Makefile` (`make test`).
+
+If your project uses a custom test command, either:
+- Add an executable `./run_tests.sh` at your repository root, **or**
+- Set `TEST_CMD="your test command"` when running `task.sh` / `finish.sh`.
+
+### 3. Choose your Worker CLI (tool-agnostic)
+By default, `task.sh` auto-detects `opencode`, `claude`, `codex`, or `gemini` on your `PATH`. You can explicitly select any worker or model—including cheap/local models:
+
+```bash
+# Use OpenCode with a specific smaller/local model
+WORKER_CLI=opencode WORKER_MODEL=ollama/qwen2.5-coder:14b ./orchestrator/task.sh 01-fix quick
+
+# Use Claude Code, Codex, or Gemini CLI
+./orchestrator/task.sh 01-fix build --worker claude --model claude-haiku-4-5
+./orchestrator/task.sh 01-fix build --worker codex
+./orchestrator/task.sh 01-fix build --worker gemini
+
+# Use ANY custom CLI or script (reads $PROMPT or $PROMPT_FILE from cwd=worktree)
+WORKER_CMD='my-local-agent --prompt-file "$PROMPT_FILE"' ./orchestrator/task.sh 01-fix quick
+```
+
+---
+
+## Usage Walkthrough
+
+### Option A: Using an AI IDE / Chat Agent as Orchestrator
+Simply tell your agent (in Cursor, Antigravity, Claude Code, Windsurf, etc.):
+> *"Read `orchestrator/ORCHESTRATION.md` and fix the bug in `src/auth.py` using `fast` mode."*  
+or  
+> *"Read `orchestrator/ORCHESTRATION.md` and build the feature described in `features/billing.md`."*
+
+The agent will:
+1. Ask/confirm your speed preset (`fast`, `balanced`, or `thorough`).
+2. Write `orchestrator/plan/PLAN.md` and task files in `orchestrator/plan/tasks/NN-slug.md`.
+3. Dispatch workers in the background via `./orchestrator/task.sh`.
+4. Poll `orchestrator/plan/status/<id>` and handle checkpoints.
+5. Merge completed tasks one by one with `./orchestrator/finish.sh <id>`.
+
+### Option B: Running Manually from the Terminal
+
+1. **Create a branch and a task file**:
+   ```bash
+   git checkout -b fix/login-redirect
+   cat > orchestrator/plan/tasks/01-fix-redirect.md <<'EOF'
+   # Task: Fix login redirect on expired session
+   ## Goal
+   Redirect users to /login when /api/me returns 401 instead of throwing an unhandled error.
+   ## Scope
+   - src/auth/session.ts
+   - tests/auth/session.test.ts
+   ## Depends on
+   none
+   EOF
+   ```
+
+2. **Run in `fast` mode (for a bugfix)**:
+   ```bash
+   ./orchestrator/task.sh 01-fix-redirect quick
+   ```
+   *Or* run in `balanced` / `thorough` mode (for a feature):
+   ```bash
+   ./orchestrator/task.sh 01-fix-redirect spec --speed thorough
+   # Inspect worktree specs & handoff/spec.md, then build:
+   ./orchestrator/task.sh 01-fix-redirect build --speed thorough
+   ```
+
+3. **Merge when approved**:
+   ```bash
+   cat orchestrator/plan/status/01-fix-redirect   # should print: approved
+   ./orchestrator/finish.sh 01-fix-redirect
+   ```
+
+---
+
+## Configuration Reference
+
+| Variable / Flag | Default | Description |
+| :--- | :--- | :--- |
+| `SPEED` / `--speed` | `balanced` | `fast`, `balanced`, or `thorough` preset |
+| `MAX_IMPL` | `2` / `3` / `5` (by speed) | Max implementation attempts per QA round |
+| `MAX_QA` | `0` / `1` / `2` (by speed) | Max QA review rounds (`0` skips QA agent) |
+| `WORKER_CLI` / `--worker` | auto-detect | `opencode`, `claude`, `codex`, `gemini`, or `custom` |
+| `WORKER_MODEL` / `--model` | CLI default | Model identifier passed to the worker CLI |
+| `WORKER_BIN` | resolved via `PATH` | Explicit path to the worker executable |
+| `WORKER_CMD` | unset | Custom shell command (sets `WORKER_CLI=custom`; receives `$PROMPT` & `$PROMPT_FILE`) |
+| `TEST_CMD` | auto-detect | Custom test command if no root `./run_tests.sh` exists |
+| `FEATURE_BRANCH` | current git branch | Base branch for worktrees and `git diff` |
+
+---
+
+## Repository Structure
+
+```
+orchestrator/
+├── ORCHESTRATION.md    # Protocol read by the Orchestrator agent
+├── README.md           # This guide
+├── LICENSE             # MIT License
+├── setup.sh            # Verifies prerequisites and executable permissions
+├── setup_ide.sh        # Initializes plan dirs, git excludes, and agent pointer
+├── task.sh             # Runs spec / build / quick phases in isolated worktrees
+├── finish.sh           # Merges approved task branch, runs tests, cleans up
+├── run_tests.sh        # Project-agnostic test runner
+├── worktree_setup.sh   # Symlinks node_modules/.venv and copies .env* into worktrees
+├── roles/
+│   ├── spec.md         # Specification & Test Author role prompt
+│   ├── impl.md         # Implementer role prompt
+│   └── qa.md           # Adversarial QA Reviewer role prompt
+└── tests/
+    └── test_orchestrator.sh  # End-to-end verification suite
+```
+
+---
+
+## Testing the Orchestrator
+
+Run the built-in end-to-end test suite (uses a temporary git repository and a mock worker CLI—no API keys or tokens required):
+
+```bash
+./tests/test_orchestrator.sh
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
