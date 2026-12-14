@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Reproducible 5-task benchmark comparing a small model Bare vs inside Mulatu (balanced mode).
-# Usage: MODEL=opencode/big-pickle ./benchmark/run_benchmark.sh
+# Usage: WORKER_CLI=codex MODEL=gpt-5.6-luna ./benchmark/run_benchmark.sh
 set -uo pipefail
 
 MULATU_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODEL="${MODEL:-opencode/big-pickle}"
+WORKER_CLI="${WORKER_CLI:-opencode}"
+MODEL="${MODEL:-}"
+if [ -z "$MODEL" ] && [ "$WORKER_CLI" = "opencode" ]; then
+  MODEL="opencode/big-pickle"
+fi
 BENCH_TMP="$(mktemp -d)"
 trap 'rm -rf "$BENCH_TMP"' EXIT
 
 RESULTS_FILE="$MULATU_ROOT/benchmark/results.md"
 mkdir -p "$MULATU_ROOT/benchmark"
 
-echo "Benchmarking model: $MODEL"
+LABEL="${WORKER_CLI}${MODEL:+/$MODEL}"
+echo "Benchmarking worker: $LABEL"
 echo "Workspace: $BENCH_TMP"
 
 # ---------------------------------------------------------------------------
@@ -411,7 +416,7 @@ EOF
 # Run benchmark
 # ---------------------------------------------------------------------------
 {
-  echo "# Benchmark Results ($MODEL)"
+  echo "# Benchmark Results ($LABEL)"
   echo ""
   echo "| Task | Bare (Held-out) | Bare Time | Mulatu (Held-out) | Mulatu Time | Mulatu Attempts |"
   echo "| :--- | :---: | :---: | :---: | :---: | :---: |"
@@ -435,8 +440,21 @@ for id in "${TASKS[@]}"; do
 
   PROMPT="$(task_prompt "$id")"
   t0="$(date +%s)"
-  (cd "$BARE_REPO" && timeout 180 opencode run --auto -m "$MODEL" "$PROMPT
+  case "$WORKER_CLI" in
+    codex)
+      CODEX_BIN="$(command -v codex 2>/dev/null || echo "$HOME/.npm-global/bin/codex")"
+      BARE_ARGS=(exec -s workspace-write -c 'approval_policy="never"')
+      [ -n "$MODEL" ] && BARE_ARGS+=(-m "$MODEL")
+      (cd "$BARE_REPO" && timeout 180 "$CODEX_BIN" "${BARE_ARGS[@]}" "$PROMPT
 Run tests with ./run_tests.sh to verify." >/dev/null 2>&1 || true)
+      ;;
+    opencode)
+      (cd "$BARE_REPO" && timeout 180 opencode run --auto ${MODEL:+-m "$MODEL"} "$PROMPT
+Run tests with ./run_tests.sh to verify." >/dev/null 2>&1 || true)
+      ;;
+    *)
+      echo "Unsupported WORKER_CLI '$WORKER_CLI' in benchmark" >&2; exit 1 ;;
+  esac
   bare_time=$(( $(date +%s) - t0 ))
 
   if (cd "$BARE_REPO" && bash -c "$GRADE_CMD" >/dev/null 2>&1); then
@@ -463,10 +481,10 @@ Run tests with ./run_tests.sh to verify." >/dev/null 2>&1 || true)
   mul_attempts="0"
   (
     cd "$MUL_REPO"
-    IMPL_PATHS="$IMPL_P" TEST_PATHS="$TEST_P" WORKER_CLI=opencode WORKER_MODEL="$MODEL" WORKER_TIMEOUT=300 \
+    IMPL_PATHS="$IMPL_P" TEST_PATHS="$TEST_P" WORKER_CLI="$WORKER_CLI" WORKER_MODEL="$MODEL" WORKER_TIMEOUT=300 \
       ./mulatu/task.sh "$id" spec --speed balanced >/dev/null 2>&1 || true
     if [ "$(cat "mulatu/plan/status/$id" 2>/dev/null)" = "spec_done" ]; then
-      IMPL_PATHS="$IMPL_P" TEST_PATHS="$TEST_P" WORKER_CLI=opencode WORKER_MODEL="$MODEL" WORKER_TIMEOUT=300 \
+      IMPL_PATHS="$IMPL_P" TEST_PATHS="$TEST_P" WORKER_CLI="$WORKER_CLI" WORKER_MODEL="$MODEL" WORKER_TIMEOUT=300 \
         ./mulatu/task.sh "$id" build --speed balanced >/dev/null 2>&1 || true
     fi
     if [ "$(cat "mulatu/plan/status/$id" 2>/dev/null)" = "approved" ]; then

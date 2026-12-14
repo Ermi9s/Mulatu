@@ -13,6 +13,9 @@ for cli in opencode claude codex gemini; do
   if [ -z "$path" ] && [ "$cli" = "opencode" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then
     path="$HOME/.opencode/bin/opencode"
   fi
+  if [ -z "$path" ] && [ -x "$HOME/.npm-global/bin/$cli" ]; then
+    path="$HOME/.npm-global/bin/$cli"
+  fi
   if [ -n "$path" ] && [ -x "$path" ]; then
     echo "  - $cli ($path)"
     found_any=1

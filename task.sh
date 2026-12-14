@@ -156,6 +156,10 @@ auto_detect_cli() {
       echo "$candidate"
       return
     fi
+    if [ -x "$HOME/.npm-global/bin/$candidate" ]; then
+      echo "$candidate"
+      return
+    fi
   done
   if [ -x "$HOME/.opencode/bin/opencode" ]; then
     echo "opencode"
@@ -187,6 +191,9 @@ resolve_bin() {
   found="$(command -v "$name" 2>/dev/null || true)"
   if [ -z "$found" ] && [ "$name" = "opencode" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then
     found="$HOME/.opencode/bin/opencode"
+  fi
+  if [ -z "$found" ] && [ -x "$HOME/.npm-global/bin/$name" ]; then
+    found="$HOME/.npm-global/bin/$name"
   fi
   echo "$found"
 }
@@ -469,6 +476,9 @@ extract_tokens() {
   [ -f "$f" ] || { echo "unknown"; return; }
   local tok
   tok="$(grep -oiE '"?(total_tokens|tokens_used|totalTokens)"?[[:space:]]*:[[:space:]]*[0-9]+' "$f" 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"
+  if [ -z "$tok" ]; then
+    tok="$(awk '/^tokens used$/{getline; gsub(/,/,""); if ($0 ~ /^[0-9]+$/) v=$0} END{if (v) print v}' "$f" 2>/dev/null || true)"
+  fi
   if [ -n "$tok" ]; then
     echo "$tok"
   else
@@ -514,7 +524,7 @@ invoke_worker() {
       ;;
     codex)
       local bin; bin="$(resolve_bin codex)"
-      local args=(exec)
+      local args=(exec -s workspace-write -c 'approval_policy="never"')
       [ -n "$model_override" ] && args+=(-m "$model_override")
       (cd "$WT" && run_with_timeout "$bin" "${args[@]}" "$prompt") 2>&1 | tee "$out_file"; rc=${PIPESTATUS[0]}
       ;;
